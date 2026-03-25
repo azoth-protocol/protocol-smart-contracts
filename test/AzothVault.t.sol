@@ -28,7 +28,7 @@ contract AzothVaultTest is Test {
     address supplier = address(0xBEEF);
 
     function setUp() public {
-        vm.createSelectFork("https://arb-mainnet.g.alchemy.com/v2/ipLeNjEGfWshTmU4wocLc", 445441371);
+        vm.createSelectFork(vm.envString("ARB_RPC_URL"), vm.envUint("FORK_BLOCK_NUMBER"));
 
         // 1. Oracle
         oracle = AzothOracle(address(new ERC1967Proxy(address(new AzothOracle()), abi.encodeCall(AzothOracle.initialize, (owner)))));
@@ -111,7 +111,7 @@ contract AzothVaultTest is Test {
         uint256 wethBefore = IERC20(WETH).balanceOf(user);
         uint256 usdcBefore = IERC20(USDC).balanceOf(user);
 
-        uint256 assets = vault.withdraw(shares, user);
+        uint256 assets = vault.redeem(shares, user, user);
         vm.stopPrank();
 
         uint256 wethAfter = IERC20(WETH).balanceOf(user);

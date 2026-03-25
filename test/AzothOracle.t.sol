@@ -16,7 +16,7 @@ contract AzothOracleTest is Test {
 
     function setUp() public {
         // Fork Arbitrum mainnet
-        vm.createSelectFork("https://arb-mainnet.g.alchemy.com/v2/ipLeNjEGfWshTmU4wocLc", 445441371);
+        vm.createSelectFork(vm.envString("ARB_RPC_URL"), vm.envUint("FORK_BLOCK_NUMBER"));
 
         // Deploy behind proxy
         AzothOracle impl = new AzothOracle();

@@ -31,7 +31,7 @@ contract IntegrationTest is Test {
     address cdpSupplier = address(0xCD90);
 
     function setUp() public {
-        vm.createSelectFork("https://arb-mainnet.g.alchemy.com/v2/ipLeNjEGfWshTmU4wocLc", 445441371);
+        vm.createSelectFork(vm.envString("ARB_RPC_URL"), vm.envUint("FORK_BLOCK_NUMBER"));
 
         // ─── Deploy full stack ───
         oracle = AzothOracle(address(new ERC1967Proxy(address(new AzothOracle()), abi.encodeCall(AzothOracle.initialize, (owner)))));
@@ -230,7 +230,7 @@ contract IntegrationTest is Test {
         uint256 aliceWethBefore = IERC20(WETH).balanceOf(alice);
         uint256 aliceCurrentShares = vault.balanceOf(alice);
         vm.prank(alice);
-        vault.withdraw(aliceCurrentShares, alice);
+        vault.redeem(aliceCurrentShares, alice, alice);
 
         uint256 aliceWethAfter = IERC20(WETH).balanceOf(alice);
         uint256 aliceUsdcAfter = IERC20(USDC).balanceOf(alice);
@@ -246,7 +246,7 @@ contract IntegrationTest is Test {
         uint256 bobWethBefore = IERC20(WETH).balanceOf(bob);
         uint256 bobCurrentShares = vault.balanceOf(bob);
         vm.prank(bob);
-        vault.withdraw(bobCurrentShares, bob);
+        vault.redeem(bobCurrentShares, bob, bob);
 
         uint256 bobWethAfter = IERC20(WETH).balanceOf(bob);
         uint256 bobUsdcAfter = IERC20(USDC).balanceOf(bob);

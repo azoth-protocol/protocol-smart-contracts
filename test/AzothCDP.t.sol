@@ -26,7 +26,7 @@ contract AzothCDPTest is Test {
     address vault = address(0xBEEF);
 
     function setUp() public {
-        vm.createSelectFork("https://arb-mainnet.g.alchemy.com/v2/ipLeNjEGfWshTmU4wocLc", 445441371);
+        vm.createSelectFork(vm.envString("ARB_RPC_URL"), vm.envUint("FORK_BLOCK_NUMBER"));
 
         // Deploy Oracle
         AzothOracle oracleImpl = new AzothOracle();

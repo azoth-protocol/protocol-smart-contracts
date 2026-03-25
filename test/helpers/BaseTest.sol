@@ -27,8 +27,6 @@ abstract contract BaseTest is Test {
     address constant ETH_USD_FEED = 0xe4dF63Bf89fD868A899F2422B030709FD79Be921;
     address constant USDC_USD_FEED = 0xe4c892BE702F8e0771122CCaAA0E50BF9639e2Fd;
 
-    string constant ARB_RPC = "https://arb-mainnet.g.alchemy.com/v2/ipLeNjEGfWshTmU4wocLc";
-    uint256 constant FORK_BLOCK = 445441371;
     uint256 constant WAD = 1e18;
 
     address owner;
@@ -38,7 +36,7 @@ abstract contract BaseTest is Test {
     address supplier = address(0x5099);
 
     function setUp() public virtual {
-        vm.createSelectFork(ARB_RPC, FORK_BLOCK);
+        vm.createSelectFork(vm.envString("ARB_RPC_URL"), vm.envUint("FORK_BLOCK_NUMBER"));
         owner = address(this);
 
         // Deploy stack

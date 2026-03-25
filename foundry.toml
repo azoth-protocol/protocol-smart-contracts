@@ -20,7 +20,7 @@ remappings = [
 runs = 256
 
 [profile.fork]
-fork_url = "https://arb-mainnet.g.alchemy.com/v2/ipLeNjEGfWshTmU4wocLc"
+fork_url = "${ARB_RPC_URL}"
 fork_block_number = 445441371
 
 [fmt]

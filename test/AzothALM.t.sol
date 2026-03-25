@@ -24,7 +24,7 @@ contract AzothALMTest is Test {
     address constant USDC_WHALE = 0x489ee077994B6658eAfA855C308275EAd8097C4A;
 
     function setUp() public {
-        vm.createSelectFork("https://arb-mainnet.g.alchemy.com/v2/ipLeNjEGfWshTmU4wocLc", 445441371);
+        vm.createSelectFork(vm.envString("ARB_RPC_URL"), vm.envUint("FORK_BLOCK_NUMBER"));
 
         // Deploy ALM behind proxy
         AzothALM impl = new AzothALM();
