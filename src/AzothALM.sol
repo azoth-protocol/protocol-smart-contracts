@@ -106,9 +106,6 @@ contract AzothALM is IAzothALM, ERC20Upgradeable, ReentrancyGuard, UUPSUpgradeab
         if (to == address(0) || to == address(this)) revert AzothErrors.InvalidRecipient();
         if (amount0Desired == 0 && amount1Desired == 0) revert AzothErrors.ZeroDeposit();
 
-        // Poke all positions to update fee accounting
-        _pokePositions($);
-
         uint256 _totalSupply = totalSupply();
         (uint256 total0, uint256 total1) = _getTotalAmounts($);
 
@@ -122,28 +119,18 @@ contract AzothALM is IAzothALM, ERC20Upgradeable, ReentrancyGuard, UUPSUpgradeab
             _mint(address(0xdead), MINIMUM_LIQUIDITY);
         }
 
-        // Pull tokens
+        // Pull tokens from depositor
         if (amount0 > 0) $.token0.safeTransferFrom(msg.sender, address(this), amount0);
         if (amount1 > 0) $.token1.safeTransferFrom(msg.sender, address(this), amount1);
 
-        // Distribute into existing positions proportionally
-        _totalSupply = _totalSupply == 0 ? _totalSupply + MINIMUM_LIQUIDITY : _totalSupply;
-        (uint160 sqrtRatioX96,,,,,,) = $.pool.slot0();
-        uint256 dep0 = amount0;
-        uint256 dep1 = amount1;
-
-        int24[2][3] memory positions = _getPositions($);
-        for (uint256 i; i < 3; i++) {
-            (uint128 posLiq,,,,) = _position($, positions[i][0], positions[i][1]);
-            if (posLiq > 0) {
-                uint128 liqToMint = uint128(Math.mulDiv(posLiq, shares, _totalSupply));
-                uint128 liqFromAmounts = _liquidityForAmounts(positions[i][0], positions[i][1], dep0, dep1, sqrtRatioX96);
-                liqToMint = liqToMint > liqFromAmounts ? liqFromAmounts : liqToMint;
-                (uint256 u0, uint256 u1) = _mintLiquidity($, positions[i][0], positions[i][1], liqToMint);
-                dep0 -= u0;
-                dep1 -= u1;
-            }
+        // Withdraw all existing liquidity (collects fees, sends CDP share)
+        if (_totalSupply > 0) {
+            _withdrawAllLiquidity($);
         }
+
+        // Re-place all positions with combined balance (old + new deposit)
+        (, int24 tick,,,,,) = $.pool.slot0();
+        _placePositions($, tick);
 
         _mint(to, shares);
         if (totalSupply() > $.maxTotalSupply) revert AzothErrors.MaxSupplyExceeded();
@@ -164,31 +151,25 @@ contract AzothALM is IAzothALM, ERC20Upgradeable, ReentrancyGuard, UUPSUpgradeab
         uint256 _totalSupply = totalSupply();
         _burn(msg.sender, shares);
 
-        // Proportional idle balances
+        // Withdraw all liquidity (collects fees, sends CDP share)
+        _withdrawAllLiquidity($);
+
+        // Calculate proportional share of total idle balance
         amount0 = (getBalance0() * shares) / _totalSupply;
         amount1 = (getBalance1() * shares) / _totalSupply;
 
-        // Burn proportional liquidity from each position
-        {
-            (uint256 a0, uint256 a1) = _burnLiquidityShare($, $.wideLower, $.wideUpper, shares, _totalSupply);
-            amount0 += a0;
-            amount1 += a1;
-        }
-        {
-            (uint256 a0, uint256 a1) = _burnLiquidityShare($, $.baseLower, $.baseUpper, shares, _totalSupply);
-            amount0 += a0;
-            amount1 += a1;
-        }
-        {
-            (uint256 a0, uint256 a1) = _burnLiquidityShare($, $.limitLower, $.limitUpper, shares, _totalSupply);
-            amount0 += a0;
-            amount1 += a1;
-        }
         if (amount0 < amount0Min) revert AzothErrors.SlippageAmount0();
         if (amount1 < amount1Min) revert AzothErrors.SlippageAmount1();
 
+        // Send user their tokens
         if (amount0 > 0) $.token0.safeTransfer(to, amount0);
         if (amount1 > 0) $.token1.safeTransfer(to, amount1);
+
+        // Re-place remaining liquidity across all positions
+        if (totalSupply() > 0) {
+            (, int24 tick,,,,,) = $.pool.slot0();
+            _placePositions($, tick);
+        }
 
         emit Withdraw(msg.sender, to, shares, amount0, amount1);
     }

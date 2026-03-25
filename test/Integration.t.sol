@@ -23,6 +23,8 @@ contract IntegrationTest is Test {
     address constant USDC = 0xaf88d065e77c8cC2239327C5EDb3A432268e5831;
     address constant ETH_USD_FEED = 0xe4dF63Bf89fD868A899F2422B030709FD79Be921;
     address constant USDC_USD_FEED = 0xe4c892BE702F8e0771122CCaAA0E50BF9639e2Fd;
+    address constant SWAP_ROUTER = 0x68b3465833fb72A70ecDF485E0e4C7bD8665Fc45;
+    uint24 constant POOL_FEE = 500;
 
     address owner = address(this);
     address keeper = address(0x1111);
@@ -70,7 +72,8 @@ contract IntegrationTest is Test {
         vault = AzothVault(
             address(
                 new ERC1967Proxy(
-                    address(new AzothVault()), abi.encodeCall(AzothVault.initialize, (WETH, USDC, address(alm), address(cdp), address(oracle), 18, 6, owner))
+                    address(new AzothVault()),
+                    abi.encodeCall(AzothVault.initialize, (WETH, USDC, address(alm), address(cdp), address(oracle), SWAP_ROUTER, 6, POOL_FEE, owner))
                 )
             )
         );

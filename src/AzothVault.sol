@@ -9,6 +9,7 @@ import { SafeERC20, IERC20 } from "@openzeppelin/contracts/token/ERC20/utils/Saf
 import { Math } from "@openzeppelin/contracts/utils/math/Math.sol";
 import { IAzothVault } from "./interfaces/IAzothVault.sol";
 import { IAzothOracle } from "./interfaces/IAzothOracle.sol";
+import { ISwapRouter02 } from "./interfaces/ISwapRouter02.sol";
 import { AzothALM } from "./AzothALM.sol";
 import { AzothCDP } from "./AzothCDP.sol";
 import { AzothErrors } from "./libraries/AzothErrors.sol";
@@ -26,7 +27,9 @@ contract AzothVault is IAzothVault, ERC4626Upgradeable, OwnableUpgradeable, Reen
     AzothALM public alm;
     AzothCDP public cdp;
     IAzothOracle public oracle;
+    ISwapRouter02 public swapRouter;
     uint8 public stableDecimals;
+    uint24 public poolFee;
 
     /// @custom:oz-upgrades-unsafe-allow constructor
     constructor() {
@@ -39,8 +42,9 @@ contract AzothVault is IAzothVault, ERC4626Upgradeable, OwnableUpgradeable, Reen
         address _alm,
         address _cdp,
         address _oracle,
-        uint8, /* _volatileDecimals — auto-detected by ERC4626 */
+        address _swapRouter,
         uint8 _stableDecimals,
+        uint24 _poolFee,
         address _owner
     ) external initializer {
         __ERC4626_init(IERC20(_volatileAsset));
@@ -51,8 +55,9 @@ contract AzothVault is IAzothVault, ERC4626Upgradeable, OwnableUpgradeable, Reen
         alm = AzothALM(_alm);
         cdp = AzothCDP(_cdp);
         oracle = IAzothOracle(_oracle);
+        swapRouter = ISwapRouter02(_swapRouter);
         stableDecimals = _stableDecimals;
-        // _volatileDecimals is auto-detected by ERC4626 from the asset
+        poolFee = _poolFee;
     }
 
     function _authorizeUpgrade(address) internal override onlyOwner { }
@@ -132,7 +137,7 @@ contract AzothVault is IAzothVault, ERC4626Upgradeable, OwnableUpgradeable, Reen
         emit Deposit(caller, receiver, assets, shares);
     }
 
-    /// @dev Core withdraw logic: burn shares -> unwind ALM -> repay debt -> return tokens.
+    /// @dev Core withdraw logic: burn shares -> unwind ALM -> repay debt -> swap all to volatile -> return.
     function _withdraw(address caller, address receiver, address owner_, uint256 assets, uint256 shares) internal override {
         if (caller != owner_) {
             _spendAllowance(owner_, caller, shares);
@@ -153,17 +158,74 @@ contract AzothVault is IAzothVault, ERC4626Upgradeable, OwnableUpgradeable, Reen
         (uint256 out0, uint256 out1) = alm.withdraw(almSharesToRedeem, 0, 0, address(this));
         (uint256 volatileOut, uint256 stableOut) = _unsortAmounts(out0, out1);
 
-        // Repay proportional debt
+        // User's slippage tolerance (default 50 bps = 0.5%)
+        uint256 slippage = withdrawSlippage[owner_];
+        if (slippage == 0) slippage = 50;
+
+        // Repay debt — swap volatile→stable if stables are short
         if (debtToRepay > 0) {
-            uint256 repayAmount = Math.min(stableOut, debtToRepay);
-            stableAsset.forceApprove(address(cdp), repayAmount);
-            cdp.repay(repayAmount);
-            stableOut -= repayAmount;
+            if (stableOut >= debtToRepay) {
+                // Enough stables to cover debt
+                stableAsset.forceApprove(address(cdp), debtToRepay);
+                cdp.repay(debtToRepay);
+                stableOut -= debtToRepay;
+            } else {
+                // Repay what we have
+                if (stableOut > 0) {
+                    stableAsset.forceApprove(address(cdp), stableOut);
+                    cdp.repay(stableOut);
+                    debtToRepay -= stableOut;
+                    stableOut = 0;
+                }
+
+                // Swap volatile→stable to cover remaining debt (exactOutputSingle)
+                uint256 maxVolatileIn = (volatileOut * (10000 + slippage)) / 10000;
+                maxVolatileIn = Math.min(maxVolatileIn, volatileOut);
+
+                IERC20(asset()).forceApprove(address(swapRouter), maxVolatileIn);
+                uint256 volatileUsed = swapRouter.exactOutputSingle(
+                    ISwapRouter02.ExactOutputSingleParams({
+                        tokenIn: asset(),
+                        tokenOut: address(stableAsset),
+                        fee: poolFee,
+                        recipient: address(this),
+                        amountOut: debtToRepay,
+                        amountInMaximum: maxVolatileIn,
+                        sqrtPriceLimitX96: 0
+                    })
+                );
+                volatileOut -= volatileUsed;
+
+                // Clear any remaining allowance
+                IERC20(asset()).forceApprove(address(swapRouter), 0);
+
+                // Repay remaining debt
+                stableAsset.forceApprove(address(cdp), debtToRepay);
+                cdp.repay(debtToRepay);
+            }
         }
 
-        // Transfer tokens to receiver
+        // Swap any remaining stables → volatile (exactInputSingle)
+        if (stableOut > 0) {
+            uint256 minVolatileOut = _stableToVolatileMin(stableOut, slippage);
+
+            stableAsset.forceApprove(address(swapRouter), stableOut);
+            uint256 swappedVolatile = swapRouter.exactInputSingle(
+                ISwapRouter02.ExactInputSingleParams({
+                    tokenIn: address(stableAsset),
+                    tokenOut: asset(),
+                    fee: poolFee,
+                    recipient: address(this),
+                    amountIn: stableOut,
+                    amountOutMinimum: minVolatileOut,
+                    sqrtPriceLimitX96: 0
+                })
+            );
+            volatileOut += swappedVolatile;
+        }
+
+        // Return only volatile asset to receiver
         if (volatileOut > 0) SafeERC20.safeTransfer(IERC20(asset()), receiver, volatileOut);
-        if (stableOut > 0) stableAsset.safeTransfer(receiver, stableOut);
 
         emit Withdraw(caller, receiver, owner_, assets, shares);
     }
@@ -229,6 +291,17 @@ contract AzothVault is IAzothVault, ERC4626Upgradeable, OwnableUpgradeable, Reen
     }
 
     // ═══════════════════════════════════════════════════════════
+    //                     USER SETTINGS
+    // ═══════════════════════════════════════════════════════════
+
+    /// @notice Set your personal withdraw slippage tolerance in basis points.
+    /// @param _slippageBps Slippage in bps (e.g. 50 = 0.5%, 100 = 1%). Max 1000 (10%).
+    function setWithdrawSlippage(uint256 _slippageBps) external {
+        if (_slippageBps > 1000) revert AzothErrors.SlippageExceeded();
+        withdrawSlippage[msg.sender] = _slippageBps;
+    }
+
+    // ═══════════════════════════════════════════════════════════
     //                         VIEWS
     // ═══════════════════════════════════════════════════════════
 
@@ -286,5 +359,15 @@ contract AzothVault is IAzothVault, ERC4626Upgradeable, OwnableUpgradeable, Reen
         } else {
             return (amt1, amt0);
         }
+    }
+
+    /// @dev Compute minimum volatile out for a stable→volatile swap given slippage bps.
+    function _stableToVolatileMin(uint256 stableAmount, uint256 slippageBps) internal view returns (uint256) {
+        uint256 stablePrice = oracle.getPrice(address(stableAsset));
+        uint256 volatilePrice = oracle.getPrice(asset());
+        // stableAmount (6 dec) → USD (18 dec) → volatile (18 dec)
+        uint256 usdValue = (stableAmount * stablePrice) / (10 ** stableDecimals);
+        uint256 expectedVolatile = (usdValue * (10 ** _assetDecimals())) / volatilePrice;
+        return (expectedVolatile * (10000 - slippageBps)) / 10000;
     }
 }
