@@ -32,6 +32,10 @@ library AzothErrors {
     error SlippageExceeded();
     error FeeShareTooHigh();
 
+    // ═══════════════════ ROUTER ═══════════════════
+    error InvalidPool();
+    error PoolDeactivated();
+
     // ═══════════════════ CDP ═══════════════════
     error InsufficientSupply();
     error InsufficientLiquidity();

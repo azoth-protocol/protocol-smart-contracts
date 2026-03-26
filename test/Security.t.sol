@@ -139,28 +139,28 @@ contract SecurityTest is BaseTest {
     // ═══════════════════════════════════════════════════════════
 
     function test_onlyOwner_canUpgradeALM() public {
-        AzothALM newImpl = new AzothALM();
+        Transmuter newImpl = new Transmuter();
         vm.prank(alice);
         vm.expectRevert(AzothErrors.NotOwner.selector);
         alm.upgradeToAndCall(address(newImpl), "");
     }
 
     function test_onlyOwner_canUpgradeVault() public {
-        AzothVault newImpl = new AzothVault();
+        Athanor newImpl = new Athanor();
         vm.prank(alice);
         vm.expectRevert();
         vault.upgradeToAndCall(address(newImpl), "");
     }
 
     function test_onlyOwner_canUpgradeCDP() public {
-        AzothCDP newImpl = new AzothCDP();
+        Arcanum newImpl = new Arcanum();
         vm.prank(alice);
         vm.expectRevert();
         cdp.upgradeToAndCall(address(newImpl), "");
     }
 
     function test_onlyOwner_canUpgradeOracle() public {
-        AzothOracle newImpl = new AzothOracle();
+        Pythia newImpl = new Pythia();
         vm.prank(alice);
         vm.expectRevert();
         oracle.upgradeToAndCall(address(newImpl), "");

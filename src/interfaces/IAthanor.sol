@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.26;
 
-interface IAzothVault {
+interface IAthanor {
     struct UserPosition {
         uint256 shares;
         uint256 equityUSD;
@@ -9,8 +9,8 @@ interface IAzothVault {
         uint256 proportionalCollateral;
     }
 
-    function addCollateral(uint256 volatileAmount) external returns (uint256 shares);
-    function repayDebt(uint256 stableAmount) external returns (uint256 shares);
+    function addCollateral(uint256 volatileAmount, address receiver) external returns (uint256 shares);
+    function repayDebt(uint256 stableAmount, address receiver) external returns (uint256 shares);
     function getCollateralRatio() external view returns (uint256);
     function getUserPosition(address user) external view returns (UserPosition memory);
     function totalEquityUSD() external view returns (uint256);

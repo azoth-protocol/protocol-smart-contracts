@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.26;
 
-interface IAzothCDP {
+interface IArcanum {
     struct BorrowerPosition {
         uint256 collateral; // ALM LP tokens posted
         uint256 debt; // Stables borrowed

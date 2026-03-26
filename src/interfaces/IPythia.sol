@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.26;
 
-interface IAzothOracle {
+interface IPythia {
     struct OracleConfig {
         address feed;
         uint8 feedDecimals;

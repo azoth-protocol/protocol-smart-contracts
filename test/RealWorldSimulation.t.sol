@@ -445,7 +445,7 @@ contract RealWorldSimulationTest is BaseTest {
         deal(WETH, alice, 1e18);
         vm.startPrank(alice);
         IERC20(WETH).approve(address(vault), 1e18);
-        vault.addCollateral(1e18);
+        vault.addCollateral(1e18, alice);
         vm.stopPrank();
 
         uint256 cr1 = vault.getCollateralRatio();
@@ -455,7 +455,7 @@ contract RealWorldSimulationTest is BaseTest {
         deal(USDC, alice, 500e6);
         vm.startPrank(alice);
         IERC20(USDC).approve(address(vault), 500e6);
-        vault.repayDebt(500e6);
+        vault.repayDebt(500e6, alice);
         vm.stopPrank();
 
         uint256 cr2 = vault.getCollateralRatio();

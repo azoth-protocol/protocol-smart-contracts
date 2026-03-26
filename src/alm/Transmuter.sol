@@ -9,23 +9,31 @@ import { SafeERC20, IERC20 } from "@openzeppelin/contracts/token/ERC20/utils/Saf
 import { IUniswapV3Pool } from "@uniswap/v3-core/contracts/interfaces/IUniswapV3Pool.sol";
 import { IUniswapV3MintCallback } from "@uniswap/v3-core/contracts/interfaces/callback/IUniswapV3MintCallback.sol";
 import { TickMath } from "@uniswap/v3-core/contracts/libraries/TickMath.sol";
-import { LiquidityAmounts } from "@uniswap/v3-periphery/contracts/libraries/LiquidityAmounts.sol";
 import { PositionKey } from "@uniswap/v3-periphery/contracts/libraries/PositionKey.sol";
-import { IAzothALM } from "./interfaces/IAzothALM.sol";
-import { AzothErrors } from "./libraries/AzothErrors.sol";
+import { ITransmuter } from "../interfaces/ITransmuter.sol";
+import { AzothErrors } from "../libraries/AzothErrors.sol";
+import { TransmuterLib } from "./TransmuterLib.sol";
 
-/// @title AzothALM — Automated Liquidity Manager
-/// @notice Manages 3-position Uniswap V3 liquidity (Wide + Base + Limit) via direct pool calls.
-contract AzothALM is IAzothALM, ERC20Upgradeable, ReentrancyGuard, UUPSUpgradeable, IUniswapV3MintCallback {
+/// @title Transmuter — Automated Liquidity Manager
+/// @notice Manages a three-tier Uniswap V3 liquidity strategy (Wide + Base + Limit) via
+///         direct pool calls (no NonfungiblePositionManager). On every deposit, withdrawal,
+///         or rebalance the full liquidity is removed and re-deployed at the current tick,
+///         compounding 90% of accumulated fees and forwarding 10% to the CDP pool.
+///
+/// @dev    ERC-20 LP token (not ERC-4626 — deposits are two-sided).
+///         Uses EIP-7201 namespaced storage for upgrade safety.
+///         Pure math is delegated to TransmuterLib.
+contract Transmuter is ITransmuter, ERC20Upgradeable, ReentrancyGuard, UUPSUpgradeable, IUniswapV3MintCallback {
     using SafeERC20 for IERC20;
 
     uint24 constant HUNDRED_PERCENT = 1e6;
     uint24 constant MINIMUM_LIQUIDITY = 1e3;
 
-    // EIP-7201 namespaced storage
+    // ─── EIP-7201 namespaced storage ─────────────────────────────────────────
     // keccak256(abi.encode(uint256(keccak256("azoth.alm.storage")) - 1)) & ~bytes32(uint256(0xff))
     bytes32 private constant STORAGE_SLOT = 0x9e5b6b0db2c3e9f53a99e8f6efa1e7abca5e2d1c3b4a5f6e7d8c9b0a1f2e3d00;
 
+    /// @dev Returns a pointer to the EIP-7201 namespaced storage struct.
     function _getStorage() internal pure returns (ALMStorage storage s) {
         bytes32 slot = STORAGE_SLOT;
         assembly {
@@ -38,6 +46,19 @@ contract AzothALM is IAzothALM, ERC20Upgradeable, ReentrancyGuard, UUPSUpgradeab
         _disableInitializers();
     }
 
+    /// @notice Initialize the ALM.
+    /// @param _pool            Uniswap V3 pool (e.g. WETH/USDC 0.05%).
+    /// @param _owner           Contract owner; can update config and upgrade.
+    /// @param _keeper          Keeper address allowed to trigger rebalances.
+    /// @param _baseThreshold   Half-width (in ticks) of the base position.
+    /// @param _wideThreshold   Half-width (in ticks) of the wide position.
+    /// @param _limitThreshold  Width of the single-sided limit order.
+    /// @param _wideRangeWeight Fraction of liquidity allocated to the wide range (out of 1e6).
+    /// @param _cdpFeeShare     Fraction of fees forwarded to CDP suppliers (out of 1e6, e.g. 100_000 = 10%).
+    /// @param _period          Minimum seconds between passive rebalances.
+    /// @param _maxTwapDeviation Maximum tick deviation from TWAP before rebalance reverts.
+    /// @param _twapDuration    TWAP lookback in seconds.
+    /// @param _maxTotalSupply  Hard cap on LP token supply (use type(uint256).max for no cap).
     function initialize(
         address _pool,
         address _owner,
@@ -73,19 +94,22 @@ contract AzothALM is IAzothALM, ERC20Upgradeable, ReentrancyGuard, UUPSUpgradeab
         $.maxTotalSupply = _maxTotalSupply;
     }
 
+    /// @dev Only the owner may authorize an upgrade.
     function _authorizeUpgrade(address) internal view override {
         if (msg.sender != _getStorage().owner) revert AzothErrors.NotOwner();
     }
 
     // ═══════════════════════════════════════════════════════════
-    //                         MODIFIERS
+    //                        MODIFIERS
     // ═══════════════════════════════════════════════════════════
 
+    /// @dev Reverts if caller is not the registered vault.
     modifier onlyVault() {
         if (msg.sender != _getStorage().vault) revert AzothErrors.NotVault();
         _;
     }
 
+    /// @dev Reverts if caller is neither the keeper nor the owner.
     modifier onlyKeeper() {
         ALMStorage storage $ = _getStorage();
         if (msg.sender != $.keeper && msg.sender != $.owner) revert AzothErrors.NotKeeper();
@@ -93,9 +117,19 @@ contract AzothALM is IAzothALM, ERC20Upgradeable, ReentrancyGuard, UUPSUpgradeab
     }
 
     // ═══════════════════════════════════════════════════════════
-    //                       DEPOSIT / WITHDRAW
+    //                     DEPOSIT / WITHDRAW
     // ═══════════════════════════════════════════════════════════
 
+    /// @notice Deposit token0 and token1 into the ALM and receive LP shares.
+    ///         All existing liquidity is removed and re-deployed with the combined balance.
+    /// @param amount0Desired  Maximum token0 willing to contribute.
+    /// @param amount1Desired  Maximum token1 willing to contribute.
+    /// @param amount0Min      Minimum token0 to contribute (slippage guard).
+    /// @param amount1Min      Minimum token1 to contribute (slippage guard).
+    /// @param to              Address to receive the LP shares.
+    /// @return shares         LP shares minted.
+    /// @return amount0        Actual token0 pulled from the caller.
+    /// @return amount1        Actual token1 pulled from the caller.
     function deposit(uint256 amount0Desired, uint256 amount1Desired, uint256 amount0Min, uint256 amount1Min, address to)
         external
         override
@@ -109,26 +143,23 @@ contract AzothALM is IAzothALM, ERC20Upgradeable, ReentrancyGuard, UUPSUpgradeab
         uint256 _totalSupply = totalSupply();
         (uint256 total0, uint256 total1) = _getTotalAmounts($);
 
-        (shares, amount0, amount1) = _calcSharesAndAmounts(_totalSupply, total0, total1, amount0Desired, amount1Desired);
+        (shares, amount0, amount1) = TransmuterLib.calcSharesAndAmounts(_totalSupply, total0, total1, amount0Desired, amount1Desired);
         if (shares == 0) revert AzothErrors.ZeroShares();
         if (amount0 < amount0Min) revert AzothErrors.SlippageAmount0();
         if (amount1 < amount1Min) revert AzothErrors.SlippageAmount1();
 
-        // Lock minimum liquidity on first deposit
+        // Lock dead-address minimum liquidity on first deposit to prevent inflation attack
         if (_totalSupply == 0) {
             _mint(address(0xdead), MINIMUM_LIQUIDITY);
         }
 
-        // Pull tokens from depositor
         if (amount0 > 0) $.token0.safeTransferFrom(msg.sender, address(this), amount0);
         if (amount1 > 0) $.token1.safeTransferFrom(msg.sender, address(this), amount1);
 
-        // Withdraw all existing liquidity (collects fees, sends CDP share)
+        // Remove all liquidity (collecting + distributing fees), then re-place with new total
         if (_totalSupply > 0) {
             _withdrawAllLiquidity($);
         }
-
-        // Re-place all positions with combined balance (old + new deposit)
         (, int24 tick,,,,,) = $.pool.slot0();
         _placePositions($, tick);
 
@@ -138,6 +169,15 @@ contract AzothALM is IAzothALM, ERC20Upgradeable, ReentrancyGuard, UUPSUpgradeab
         emit Deposit(msg.sender, to, shares, amount0, amount1);
     }
 
+    /// @notice Burn LP shares and receive a proportional amount of both tokens.
+    ///         All liquidity is removed, the user's share is sent, and the remainder
+    ///         is re-deployed.
+    /// @param shares      LP shares to burn.
+    /// @param amount0Min  Minimum token0 to receive (slippage guard).
+    /// @param amount1Min  Minimum token1 to receive (slippage guard).
+    /// @param to          Address to receive the tokens.
+    /// @return amount0    Token0 returned to `to`.
+    /// @return amount1    Token1 returned to `to`.
     function withdraw(uint256 shares, uint256 amount0Min, uint256 amount1Min, address to)
         external
         override
@@ -151,21 +191,19 @@ contract AzothALM is IAzothALM, ERC20Upgradeable, ReentrancyGuard, UUPSUpgradeab
         uint256 _totalSupply = totalSupply();
         _burn(msg.sender, shares);
 
-        // Withdraw all liquidity (collects fees, sends CDP share)
+        // Collapse all positions so we have idle balances to proportion from
         _withdrawAllLiquidity($);
 
-        // Calculate proportional share of total idle balance
         amount0 = (getBalance0() * shares) / _totalSupply;
         amount1 = (getBalance1() * shares) / _totalSupply;
 
         if (amount0 < amount0Min) revert AzothErrors.SlippageAmount0();
         if (amount1 < amount1Min) revert AzothErrors.SlippageAmount1();
 
-        // Send user their tokens
         if (amount0 > 0) $.token0.safeTransfer(to, amount0);
         if (amount1 > 0) $.token1.safeTransfer(to, amount1);
 
-        // Re-place remaining liquidity across all positions
+        // Re-deploy remaining liquidity across all three positions
         if (totalSupply() > 0) {
             (, int24 tick,,,,,) = $.pool.slot0();
             _placePositions($, tick);
@@ -178,7 +216,9 @@ contract AzothALM is IAzothALM, ERC20Upgradeable, ReentrancyGuard, UUPSUpgradeab
     //                        REBALANCE
     // ═══════════════════════════════════════════════════════════
 
-    /// @notice Passive rebalance: withdraw all → send CDP fees → redeploy (compounds 90%).
+    /// @notice Passive rebalance: pull all liquidity → distribute fees → redeploy.
+    ///         90% of collected fees are compounded back into liquidity; 10% go to CDP suppliers.
+    ///         Enforces a minimum time between calls via `$.period`.
     function rebalance() external override nonReentrant onlyKeeper {
         ALMStorage storage $ = _getStorage();
         if (block.timestamp < $.lastTimestamp + $.period) revert AzothErrors.RebalanceTooSoon();
@@ -189,25 +229,27 @@ contract AzothALM is IAzothALM, ERC20Upgradeable, ReentrancyGuard, UUPSUpgradeab
         emit Rebalance(tick, getBalance0(), getBalance1(), totalSupply());
     }
 
-    /// @notice Active rebalance with external swap to restore balance.
+    /// @notice Active rebalance with an external DEX swap to restore token balance.
+    ///         Use when price has drifted far enough that the base range is mostly single-sided.
+    /// @param swapParams  Parameters for the external swap (token direction, amount, swapper, calldata).
     function activeRebalance(ExternalRebalanceParams memory swapParams) external override nonReentrant onlyKeeper {
         ALMStorage storage $ = _getStorage();
         if (swapParams.swapper == address(0)) revert AzothErrors.ZeroSwapper();
         _checkTwap($);
 
-        // Step 1: withdraw all
+        // Step 1: collapse all positions
         _withdrawAllLiquidity($);
 
-        // Step 2: place positions (some leftover will exist)
+        // Step 2: initial deploy (will leave an imbalance)
         (, int24 tick,,,,,) = $.pool.slot0();
         _placePositions($, tick);
 
-        // Step 3: swap the imbalance via external router
+        // Step 3: swap the imbalance via external aggregator
         _swapImbalance($, swapParams);
 
         _checkTwap($);
 
-        // Step 4: withdraw and redeploy balanced
+        // Step 4: collapse again and redeploy balanced
         _withdrawAllLiquidity($);
         (, tick,,,,,) = $.pool.slot0();
         _placePositions($, tick);
@@ -219,38 +261,48 @@ contract AzothALM is IAzothALM, ERC20Upgradeable, ReentrancyGuard, UUPSUpgradeab
     //                          VIEWS
     // ═══════════════════════════════════════════════════════════
 
+    /// @notice Total token0 and token1 managed by this contract (idle + in all positions).
     function getTotalAmounts() public view override returns (uint256 total0, uint256 total1) {
         return _getTotalAmounts(_getStorage());
     }
 
+    /// @notice Idle token0 held directly by this contract (not deployed in positions).
     function getBalance0() public view override returns (uint256) {
         return _getStorage().token0.balanceOf(address(this));
     }
 
+    /// @notice Idle token1 held directly by this contract (not deployed in positions).
     function getBalance1() public view override returns (uint256) {
         return _getStorage().token1.balanceOf(address(this));
     }
 
+    /// @notice Active tick ranges for all three positions: [wide, base, limit].
+    ///         Each element is `[tickLower, tickUpper]`.
     function getPositions() public view override returns (int24[2][3] memory) {
         return _getPositions(_getStorage());
     }
 
+    /// @notice The underlying Uniswap V3 pool.
     function pool() external view override returns (IUniswapV3Pool) {
         return _getStorage().pool;
     }
 
+    /// @notice Pool token0 address.
     function token0() external view override returns (address) {
         return address(_getStorage().token0);
     }
 
+    /// @notice Pool token1 address.
     function token1() external view override returns (address) {
         return address(_getStorage().token1);
     }
 
     // ═══════════════════════════════════════════════════════════
-    //                     UNISWAP CALLBACK
+    //                    UNISWAP V3 CALLBACK
     // ═══════════════════════════════════════════════════════════
 
+    /// @notice Called by the Uniswap V3 pool during a `mint` operation.
+    ///         Transfers the required token amounts from this contract to the pool.
     function uniswapV3MintCallback(uint256 amount0Owed, uint256 amount1Owed, bytes calldata) external override {
         ALMStorage storage $ = _getStorage();
         if (msg.sender != address($.pool)) revert AzothErrors.NotPool();
@@ -259,24 +311,29 @@ contract AzothALM is IAzothALM, ERC20Upgradeable, ReentrancyGuard, UUPSUpgradeab
     }
 
     // ═══════════════════════════════════════════════════════════
-    //                      ADMIN SETTERS
+    //                       ADMIN SETTERS
     // ═══════════════════════════════════════════════════════════
 
+    /// @notice Set the Athanor that is authorized to deposit/withdraw.
     function setVault(address _vault) external {
         if (msg.sender != _getStorage().owner) revert AzothErrors.NotOwner();
         _getStorage().vault = _vault;
     }
 
+    /// @notice Set the Arcanum that receives the CDP fee share.
     function setCDP(address _cdp) external {
         if (msg.sender != _getStorage().owner) revert AzothErrors.NotOwner();
         _getStorage().cdp = _cdp;
     }
 
+    /// @notice Update the keeper address allowed to trigger rebalances.
     function setKeeper(address _keeper) external {
         if (msg.sender != _getStorage().owner) revert AzothErrors.NotOwner();
         _getStorage().keeper = _keeper;
     }
 
+    /// @notice Update the fraction of fees forwarded to CDP suppliers (out of 1e6).
+    /// @param _cdpFeeShare  New fee share (e.g. 100_000 = 10%). Must be ≤ 1e6.
     function setCdpFeeShare(uint24 _cdpFeeShare) external {
         if (msg.sender != _getStorage().owner) revert AzothErrors.NotOwner();
         if (_cdpFeeShare > HUNDRED_PERCENT) revert AzothErrors.FeeShareTooHigh();
@@ -284,39 +341,50 @@ contract AzothALM is IAzothALM, ERC20Upgradeable, ReentrancyGuard, UUPSUpgradeab
     }
 
     // ═══════════════════════════════════════════════════════════
-    //                        INTERNALS
+    //                   INTERNAL — POOL READS
     // ═══════════════════════════════════════════════════════════
 
+    /// @dev Sum of idle balances plus amounts backing each of the three active positions.
     function _getTotalAmounts(ALMStorage storage $) internal view returns (uint256 total0, uint256 total1) {
         total0 = $.token0.balanceOf(address(this));
         total1 = $.token1.balanceOf(address(this));
 
+        (uint160 sqrtRatioX96,,,,,,) = $.pool.slot0();
         int24[2][3] memory positions = _getPositions($);
         for (uint256 i; i < 3; i++) {
             (uint128 liq,,,,) = _position($, positions[i][0], positions[i][1]);
             if (liq > 0) {
-                (uint256 a0, uint256 a1) = _amountsForLiquidity($, positions[i][0], positions[i][1], liq, false);
+                (uint256 a0, uint256 a1) = TransmuterLib.amountsForLiquidity(sqrtRatioX96, positions[i][0], positions[i][1], liq, false);
                 total0 += a0;
                 total1 += a1;
             }
         }
     }
 
+    /// @dev Return the [lower, upper] tick arrays for all three positions.
     function _getPositions(ALMStorage storage $) internal view returns (int24[2][3] memory) {
         return [[$.wideLower, $.wideUpper], [$.baseLower, $.baseUpper], [$.limitLower, $.limitUpper]];
     }
 
+    /// @dev Read a pool position tuple (liquidity, feeGrowth, tokens owed).
     function _position(ALMStorage storage $, int24 tickLower, int24 tickUpper) internal view returns (uint128, uint256, uint256, uint128, uint128) {
         bytes32 key = PositionKey.compute(address(this), tickLower, tickUpper);
         return $.pool.positions(key);
     }
 
+    // ═══════════════════════════════════════════════════════════
+    //                INTERNAL — LIQUIDITY MANAGEMENT
+    // ═══════════════════════════════════════════════════════════
+
+    /// @dev Mint liquidity in a position and return actual amounts used.
     function _mintLiquidity(ALMStorage storage $, int24 tickLower, int24 tickUpper, uint128 liquidity) internal returns (uint256 amount0, uint256 amount1) {
         if (liquidity > 0) {
             (amount0, amount1) = $.pool.mint(address(this), tickLower, tickUpper, liquidity, "");
         }
     }
 
+    /// @dev Burn `liquidity` from a position, collect all tokens + fees, then distribute the CDP fee share.
+    ///      Returns amounts burned (principal) and fee amounts after CDP split.
     function _burnAndCollect(ALMStorage storage $, int24 tickLower, int24 tickUpper, uint128 liquidity)
         internal
         returns (uint256 burned0, uint256 burned1, uint128 fees0, uint128 fees1)
@@ -330,7 +398,7 @@ contract AzothALM is IAzothALM, ERC20Upgradeable, ReentrancyGuard, UUPSUpgradeab
         fees0 = uint128(collect0) - uint128(burned0);
         fees1 = uint128(collect1) - uint128(burned1);
 
-        // Send CDP fee share immediately
+        // Forward CDP fee share immediately on collection
         if ((fees0 > 0 || fees1 > 0) && $.cdp != address(0)) {
             uint128 cdpFees0 = (fees0 * $.cdpFeeShare) / HUNDRED_PERCENT;
             uint128 cdpFees1 = (fees1 * $.cdpFeeShare) / HUNDRED_PERCENT;
@@ -340,20 +408,7 @@ contract AzothALM is IAzothALM, ERC20Upgradeable, ReentrancyGuard, UUPSUpgradeab
         }
     }
 
-    function _burnLiquidityShare(ALMStorage storage $, int24 tickLower, int24 tickUpper, uint256 shares, uint256 _totalSupply)
-        internal
-        returns (uint256 amount0, uint256 amount1)
-    {
-        (uint128 totalLiq,,,,) = _position($, tickLower, tickUpper);
-        uint128 liquidity = uint128(Math.mulDiv(totalLiq, shares, _totalSupply));
-
-        if (liquidity > 0) {
-            (uint256 b0, uint256 b1, uint128 f0, uint128 f1) = _burnAndCollect($, tickLower, tickUpper, liquidity);
-            amount0 = b0 + ((uint256(f0) * shares) / _totalSupply);
-            amount1 = b1 + ((uint256(f1) * shares) / _totalSupply);
-        }
-    }
-
+    /// @dev Remove all three positions' liquidity at once.
     function _withdrawAllLiquidity(ALMStorage storage $) internal {
         (uint128 wideLiq,,,,) = _position($, $.wideLower, $.wideUpper);
         (uint128 baseLiq,,,,) = _position($, $.baseLower, $.baseUpper);
@@ -364,47 +419,49 @@ contract AzothALM is IAzothALM, ERC20Upgradeable, ReentrancyGuard, UUPSUpgradeab
         if (limitLiq > 0) _burnAndCollect($, $.limitLower, $.limitUpper, limitLiq);
     }
 
+    /// @dev Compute and deploy the three positions at the current tick.
+    ///      Position bounds are calculated via TransmuterLib tick helpers.
     function _placePositions(ALMStorage storage $, int24 tick) internal {
         (uint160 sqrtRatioX96,,,,,,) = $.pool.slot0();
         int24 _tickSpacing = $.tickSpacing;
 
-        int24 tickFloor = _floor(tick, _tickSpacing);
+        int24 tickFloor = TransmuterLib.floorTick(tick, _tickSpacing);
         int24 tickCeil = tickFloor + _tickSpacing;
         int24 _maxTick = $.maxTick;
 
-        $.wideLower = _boundTick(tickFloor - $.wideThreshold, _maxTick);
-        $.wideUpper = _boundTick(tickCeil + $.wideThreshold, _maxTick);
-        $.baseLower = _boundTick(tickFloor - $.baseThreshold, _maxTick);
-        $.baseUpper = _boundTick(tickCeil + $.baseThreshold, _maxTick);
+        $.wideLower = TransmuterLib.boundTick(tickFloor - $.wideThreshold, _maxTick);
+        $.wideUpper = TransmuterLib.boundTick(tickCeil + $.wideThreshold, _maxTick);
+        $.baseLower = TransmuterLib.boundTick(tickFloor - $.baseThreshold, _maxTick);
+        $.baseUpper = TransmuterLib.boundTick(tickCeil + $.baseThreshold, _maxTick);
 
         uint256 balance0 = getBalance0();
         uint256 balance1 = getBalance1();
 
-        // 1. Wide position
+        // 1. Wide range — allocated fraction of total liquidity
         if ($.wideRangeWeight > 0) {
-            uint128 wideLiq = _liquidityForAmounts($.wideLower, $.wideUpper, balance0, balance1, sqrtRatioX96);
+            uint128 wideLiq = TransmuterLib.liquidityForAmounts($.wideLower, $.wideUpper, balance0, balance1, sqrtRatioX96);
             wideLiq = uint128((uint256(wideLiq) * $.wideRangeWeight) / HUNDRED_PERCENT);
             (uint256 u0, uint256 u1) = _mintLiquidity($, $.wideLower, $.wideUpper, wideLiq);
             balance0 -= u0;
             balance1 -= u1;
         }
 
-        // 2. Base position — all remaining liquidity that fits
+        // 2. Base range — all remaining liquidity that fits the range
         {
-            uint128 baseLiq = _liquidityForAmounts($.baseLower, $.baseUpper, balance0, balance1, sqrtRatioX96);
+            uint128 baseLiq = TransmuterLib.liquidityForAmounts($.baseLower, $.baseUpper, balance0, balance1, sqrtRatioX96);
             (uint256 u0, uint256 u1) = _mintLiquidity($, $.baseLower, $.baseUpper, baseLiq);
             balance0 -= u0;
             balance1 -= u1;
         }
 
-        // 3. Limit order — single-sided with leftover
+        // 3. Limit order — single-sided; placed on whichever side has more leftover
         int24 bidLower = tickFloor - $.limitThreshold;
         int24 bidUpper = tickFloor;
         int24 askLower = tickCeil;
         int24 askUpper = tickCeil + $.limitThreshold;
 
-        uint128 bidLiq = _liquidityForAmounts(bidLower, bidUpper, balance0, balance1, sqrtRatioX96);
-        uint128 askLiq = _liquidityForAmounts(askLower, askUpper, balance0, balance1, sqrtRatioX96);
+        uint128 bidLiq = TransmuterLib.liquidityForAmounts(bidLower, bidUpper, balance0, balance1, sqrtRatioX96);
+        uint128 askLiq = TransmuterLib.liquidityForAmounts(askLower, askUpper, balance0, balance1, sqrtRatioX96);
 
         if (bidLiq > askLiq) {
             _mintLiquidity($, bidLower, bidUpper, bidLiq);
@@ -420,6 +477,8 @@ contract AzothALM is IAzothALM, ERC20Upgradeable, ReentrancyGuard, UUPSUpgradeab
         $.lastTick = tick;
     }
 
+    /// @dev Zero-liquidity burn on all positions to force fee accumulation in the pool.
+    ///      Used before reading unclaimed fees.
     function _pokePositions(ALMStorage storage $) internal {
         int24[2][3] memory positions = _getPositions($);
         for (uint256 i; i < 3; i++) {
@@ -428,6 +487,11 @@ contract AzothALM is IAzothALM, ERC20Upgradeable, ReentrancyGuard, UUPSUpgradeab
         }
     }
 
+    // ═══════════════════════════════════════════════════════════
+    //               INTERNAL — EXTERNAL REBALANCE SWAP
+    // ═══════════════════════════════════════════════════════════
+
+    /// @dev Execute the external swap for active rebalance, with slippage protection.
     function _swapImbalance(ALMStorage storage $, ExternalRebalanceParams memory params) internal {
         if (params.sentAmount == 0) revert AzothErrors.ZeroAmount();
 
@@ -439,7 +503,7 @@ contract AzothALM is IAzothALM, ERC20Upgradeable, ReentrancyGuard, UUPSUpgradeab
         tokenIn.safeIncreaseAllowance(params.swapper, params.sentAmount);
         (bool success,) = params.swapper.call(params.payload);
         if (!success) revert AzothErrors.SwapFailed();
-        // Clear any remaining allowance
+
         uint256 remaining = tokenIn.allowance(address(this), params.swapper);
         if (remaining > 0) tokenIn.forceApprove(params.swapper, 0);
 
@@ -447,101 +511,16 @@ contract AzothALM is IAzothALM, ERC20Upgradeable, ReentrancyGuard, UUPSUpgradeab
         if (received < params.minRebalanceOut) revert AzothErrors.SlippageExceeded();
     }
 
+    // ═══════════════════════════════════════════════════════════
+    //                 INTERNAL — TWAP VALIDATION
+    // ═══════════════════════════════════════════════════════════
+
+    /// @dev Revert if the current spot tick deviates more than `maxTwapDeviation` from the TWAP.
+    ///      Prevents rebalancing when price is being actively manipulated.
     function _checkTwap(ALMStorage storage $) internal view {
         (, int24 tick,,,,,) = $.pool.slot0();
-        int24 twapTick = _getTwap($);
+        int24 twapTick = TransmuterLib.getTwap($.pool, $.twapDuration);
         int24 deviation = tick > twapTick ? tick - twapTick : twapTick - tick;
         if (deviation > $.maxTwapDeviation) revert AzothErrors.TwapDeviation();
-    }
-
-    function _getTwap(ALMStorage storage $) internal view returns (int24) {
-        uint32 _twapDuration = $.twapDuration;
-        uint32[] memory secondsAgos = new uint32[](2);
-        secondsAgos[0] = _twapDuration;
-        secondsAgos[1] = 0;
-        (int56[] memory tickCumulatives,) = $.pool.observe(secondsAgos);
-        return int24((tickCumulatives[1] - tickCumulatives[0]) / int56(int32(_twapDuration)));
-    }
-
-    // ═══════════════════════════════════════════════════════════
-    //                       MATH HELPERS
-    // ═══════════════════════════════════════════════════════════
-
-    function _calcSharesAndAmounts(uint256 _totalSupply, uint256 total0, uint256 total1, uint256 amount0Desired, uint256 amount1Desired)
-        internal
-        pure
-        returns (uint256 shares, uint256 amount0, uint256 amount1)
-    {
-        if (_totalSupply == 0) {
-            amount0 = amount0Desired;
-            amount1 = amount1Desired;
-            shares = (amount0 > amount1 ? amount0 : amount1) - MINIMUM_LIQUIDITY;
-        } else if (total0 == 0) {
-            amount1 = amount1Desired;
-            shares = (amount1 * _totalSupply) / total1;
-        } else if (total1 == 0) {
-            amount0 = amount0Desired;
-            shares = (amount0 * _totalSupply) / total0;
-        } else {
-            uint256 cross0 = amount0Desired * total1;
-            uint256 cross1 = amount1Desired * total0;
-            uint256 cross = cross0 > cross1 ? cross1 : cross0;
-            if (cross == 0) revert AzothErrors.ZeroCross();
-            amount0 = (cross - 1) / total1 + 1;
-            amount1 = (cross - 1) / total0 + 1;
-            shares = (cross * _totalSupply) / total0 / total1;
-        }
-    }
-
-    function _liquidityForAmounts(int24 tickLower, int24 tickUpper, uint256 amount0, uint256 amount1, uint160 sqrtRatioX96) internal pure returns (uint128) {
-        return LiquidityAmounts.getLiquidityForAmounts(
-            sqrtRatioX96, TickMath.getSqrtRatioAtTick(tickLower), TickMath.getSqrtRatioAtTick(tickUpper), amount0, amount1
-        );
-    }
-
-    function _amountsForLiquidity(ALMStorage storage $, int24 tickLower, int24 tickUpper, uint128 liquidity, bool roundUp)
-        internal
-        view
-        returns (uint256 amount0, uint256 amount1)
-    {
-        (uint160 sqrtRatioX96,,,,,,) = $.pool.slot0();
-        uint160 sqrtA = TickMath.getSqrtRatioAtTick(tickLower);
-        uint160 sqrtB = TickMath.getSqrtRatioAtTick(tickUpper);
-        if (sqrtA > sqrtB) (sqrtA, sqrtB) = (sqrtB, sqrtA);
-
-        if (sqrtRatioX96 <= sqrtA) {
-            amount0 = _getAmount0(sqrtA, sqrtB, liquidity, roundUp);
-        } else if (sqrtRatioX96 < sqrtB) {
-            amount0 = _getAmount0(sqrtRatioX96, sqrtB, liquidity, roundUp);
-            amount1 = _getAmount1(sqrtA, sqrtRatioX96, liquidity, roundUp);
-        } else {
-            amount1 = _getAmount1(sqrtA, sqrtB, liquidity, roundUp);
-        }
-    }
-
-    function _getAmount0(uint160 sqrtA, uint160 sqrtB, uint128 liq, bool roundUp) internal pure returns (uint256) {
-        if (roundUp) {
-            return Math.mulDiv(uint256(liq) << 96, sqrtB - sqrtA, sqrtB, Math.Rounding.Ceil) / sqrtA + 1;
-        }
-        return Math.mulDiv(uint256(liq) << 96, sqrtB - sqrtA, sqrtB) / sqrtA;
-    }
-
-    function _getAmount1(uint160 sqrtA, uint160 sqrtB, uint128 liq, bool roundUp) internal pure returns (uint256) {
-        if (roundUp) {
-            return Math.mulDiv(liq, sqrtB - sqrtA, 1 << 96, Math.Rounding.Ceil);
-        }
-        return Math.mulDiv(liq, sqrtB - sqrtA, 1 << 96);
-    }
-
-    function _floor(int24 tick, int24 _tickSpacing) internal pure returns (int24) {
-        int24 compressed = tick / _tickSpacing;
-        if (tick < 0 && tick % _tickSpacing != 0) compressed--;
-        return compressed * _tickSpacing;
-    }
-
-    function _boundTick(int24 tick, int24 _maxTick) internal pure returns (int24) {
-        if (tick < -_maxTick) return -_maxTick;
-        if (tick > _maxTick) return _maxTick;
-        return tick;
     }
 }

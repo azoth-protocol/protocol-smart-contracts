@@ -147,7 +147,7 @@ contract VaultExhaustiveTest is BaseTest {
         deal(WETH, alice, 1e18);
         vm.startPrank(alice);
         IERC20(WETH).approve(address(vault), 1e18);
-        vault.addCollateral(1e18);
+        vault.addCollateral(1e18, alice);
         vm.stopPrank();
 
         uint256 crAfter = vault.getCollateralRatio();
@@ -173,7 +173,7 @@ contract VaultExhaustiveTest is BaseTest {
         deal(USDC, alice, 500e6);
         vm.startPrank(alice);
         IERC20(USDC).approve(address(vault), 500e6);
-        vault.repayDebt(500e6);
+        vault.repayDebt(500e6, alice);
         vm.stopPrank();
 
         uint256 debtAfter = cdp.debtOf(address(vault));
@@ -191,7 +191,7 @@ contract VaultExhaustiveTest is BaseTest {
         deal(USDC, alice, debt * 2);
         vm.startPrank(alice);
         IERC20(USDC).approve(address(vault), debt * 2);
-        vault.repayDebt(debt * 2);
+        vault.repayDebt(debt * 2, alice);
         vm.stopPrank();
 
         assertEq(cdp.debtOf(address(vault)), 0, "Debt should be zero");
@@ -207,8 +207,8 @@ contract VaultExhaustiveTest is BaseTest {
         _depositAsUser(alice, 1e18);
         _depositAsUser(bob, 2e18);
 
-        IAzothVault.UserPosition memory alicePos = vault.getUserPosition(alice);
-        IAzothVault.UserPosition memory bobPos = vault.getUserPosition(bob);
+        IAthanor.UserPosition memory alicePos = vault.getUserPosition(alice);
+        IAthanor.UserPosition memory bobPos = vault.getUserPosition(bob);
 
         emit log_named_decimal_uint("Alice equity", alicePos.equityUSD, 18);
         emit log_named_decimal_uint("Alice shares", alicePos.shares, 18);

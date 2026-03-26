@@ -2,12 +2,12 @@
 pragma solidity 0.8.26;
 
 import "forge-std/Test.sol";
-import { AzothOracle } from "../src/AzothOracle.sol";
+import { Pythia } from "../src/oracle/Pythia.sol";
 import { ERC1967Proxy } from "@openzeppelin/contracts/proxy/ERC1967/ERC1967Proxy.sol";
 import { AzothErrors } from "../src/libraries/AzothErrors.sol";
 
-contract AzothOracleTest is Test {
-    AzothOracle oracle;
+contract PythiaTest is Test {
+    Pythia oracle;
 
     address constant WETH = 0x82aF49447D8a07e3bd95BD0d56f35241523fBab1;
     address constant USDC = 0xaf88d065e77c8cC2239327C5EDb3A432268e5831;
@@ -19,9 +19,9 @@ contract AzothOracleTest is Test {
         vm.createSelectFork(vm.envString("ARB_RPC_URL"), vm.envUint("FORK_BLOCK_NUMBER"));
 
         // Deploy behind proxy
-        AzothOracle impl = new AzothOracle();
-        ERC1967Proxy proxy = new ERC1967Proxy(address(impl), abi.encodeCall(AzothOracle.initialize, (address(this))));
-        oracle = AzothOracle(address(proxy));
+        Pythia impl = new Pythia();
+        ERC1967Proxy proxy = new ERC1967Proxy(address(impl), abi.encodeCall(Pythia.initialize, (address(this))));
+        oracle = Pythia(address(proxy));
     }
 
     function test_setOracle_ETH() public {
@@ -76,7 +76,7 @@ contract AzothOracleTest is Test {
 
     function test_upgradeability() public {
         // Deploy a new implementation
-        AzothOracle newImpl = new AzothOracle();
+        Pythia newImpl = new Pythia();
 
         // Owner can upgrade
         oracle.upgradeToAndCall(address(newImpl), "");

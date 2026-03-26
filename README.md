@@ -13,35 +13,68 @@ Leveraged yield protocol for Uniswap V3. Deposit a single volatile asset (e.g., 
                                 │
                                 ▼
                ┌────────────────────────────────┐
-               │     AZOTH VAULT (ERC-20)       │
+               │       ATHANOR (ERC-4626)       │
                │  1. Borrows $2,170 USDC from   │
-               │     CDP                        │
+               │     Arcanum                    │
                │  2. Deposits WETH + USDC into  │
-               │     ALM                        │
-               │  3. Posts ALM LP tokens as     │
-               │     collateral to CDP          │
+               │     Transmuter                 │
+               │  3. Posts LP tokens as         │
+               │     collateral to Arcanum      │
                └──────────┬───────────┬─────────┘
                           │           │
                 ┌─────────▼──┐   ┌────▼──────────┐
-                │ AZOTH ALM  │   │  AZOTH CDP    │
+                │ TRANSMUTER │   │    ARCANUM    │
                 │ (ERC-20 LP)│   │ (Lending Pool)│
                 │            │   │               │
                 │ WIDE  10%  │   │ Collateral:   │
-                │ BASE  90%  │   │  ALM tokens   │
+                │ BASE  90%  │   │  LP tokens    │
                 │ LIMIT rest │   │ Debt: USDC    │
                 └─────┬──────┘   └───────┬───────┘
                       │                  │
                       └───── Fees ───────┘
-                        10% -> CDP suppliers
-                        90% -> compounded in ALM
+                        10% -> Arcanum suppliers
+                        90% -> compounded in Transmuter
 ```
 
-| Contract | Role | Standard |
-|----------|------|----------|
-| **AzothVault** | User-facing entry point. Single-asset deposit, orchestrates leverage | ERC-20, UUPS |
-| **AzothALM** | Automated Liquidity Manager. 3-position Uniswap V3 strategy | ERC-20 LP, UUPS |
-| **AzothCDP** | Lending pool. Stablecoin suppliers earn yield, vault borrows | UUPS |
-| **AzothOracle** | Chainlink wrapper. Normalizes prices to 18-decimal WAD | UUPS |
+| Contract | Layer | Role | Standard |
+|----------|-------|------|----------|
+| **Quintessence** | Periphery | Single entry point for users across all registered pools | UUPS |
+| **Athanor** | Core | Single-asset deposit vault, orchestrates leverage lifecycle | ERC-4626, UUPS |
+| **Transmuter** | Core | Automated Liquidity Manager. 3-position Uniswap V3 strategy | ERC-20 LP, UUPS |
+| **Arcanum** | Core | Lending pool. Stablecoin suppliers earn yield, vault borrows | UUPS |
+| **Pythia** | Core | Chainlink wrapper. Normalizes prices to 18-decimal WAD | UUPS |
+
+---
+
+## Router (Periphery)
+
+`Quintessence` is the recommended entry point for all user interactions. It works like the Uniswap Router: one contract, multiple pools, everything routed by a `poolId`.
+
+**Admin** registers a new pool with a single call:
+
+```solidity
+uint256 poolId = router.registerPool(address(vault)); // returns 0, 1, 2, …
+```
+
+**Users** interact with any pool using its `poolId`. They only ever need to approve the router — not each individual vault.
+
+| Action | Approval needed | Router call |
+|--------|----------------|-------------|
+| Deposit | router for volatile (WETH) | `router.deposit(poolId, amount, receiver)` |
+| Mint exact shares | router for volatile (WETH) | `router.mint(poolId, shares, receiver)` |
+| Redeem shares | router for vault ERC-20 shares | `router.redeem(poolId, shares, receiver)` |
+| Withdraw assets | router for vault ERC-20 shares | `router.withdraw(poolId, assets, receiver)` |
+| Withdraw (swap) | router for vault ERC-20 shares | `router.withdrawWithSwap(poolId, shares, slipBps, swapper, payload, receiver)` |
+| Add collateral | router for volatile (WETH) | `router.addCollateral(poolId, amount)` |
+| Repay debt | router for stable (USDC) | `router.repayDebt(poolId, amount)` |
+
+**Pool admin** (vault owner) controls the swapper whitelist on each vault directly:
+
+```bash
+cast send $VAULT "setAllowedSwapper(address,bool)" 0x111...65 true   # 1inch V6
+```
+
+The router is also UUPS upgradeable and holds zero funds at rest — tokens pass through only during an active call.
 
 ---
 
@@ -49,29 +82,41 @@ Leveraged yield protocol for Uniswap V3. Deposit a single volatile asset (e.g., 
 
 ### Deposit
 
-1. User deposits WETH into `AzothVault`
-2. Vault borrows equivalent USDC from `AzothCDP`
-3. Vault deposits both tokens into `AzothALM`, gets LP tokens
-4. LP tokens posted as collateral in CDP
+1. User deposits WETH into `Athanor`
+2. Vault borrows equivalent USDC from `Arcanum`
+3. Vault deposits both tokens into `Transmuter`, gets LP tokens
+4. LP tokens posted as collateral in Arcanum
 5. User receives vault shares (equity = collateral - debt)
 
 **Result:** 2x leveraged LP. Full WETH exposure preserved.
 
 ### Fee Accrual
 
-The ALM earns Uniswap V3 trading fees on the full leveraged capital. During each rebalance:
+Transmuter earns Uniswap V3 trading fees on the full leveraged capital. During each rebalance:
 - **90%** of fees are compounded back into positions
-- **10%** sent directly to the CDP for stablecoin suppliers
+- **10%** sent directly to Arcanum for stablecoin suppliers
 
 No protocol fees. No hidden charges.
 
 ### Withdrawal
 
+Two withdrawal paths:
+
+**Standard (`withdraw`/`redeem`)** — ERC-4626 compliant:
 1. Burns user's vault shares
-2. Withdraws proportional ALM collateral from CDP
-3. Redeems ALM LP tokens for WETH + USDC
-4. Repays proportional USDC debt
-5. Returns remaining tokens to user
+2. Withdraws proportional Transmuter LP collateral from Arcanum
+3. Transmuter removes all liquidity, re-places remaining (passive rebalance)
+4. Repays USDC debt from available stables
+5. Returns WETH + any leftover USDC to user
+
+**Single-Asset (`withdrawWithSwap`)** — returns only WETH:
+1. Burns user's vault shares, unwinds Transmuter position
+2. Repays USDC debt from available stables
+3. If stables are short: swaps WETH→USDC via whitelisted DEX aggregator to cover debt
+4. Swaps any remaining USDC→WETH via aggregator
+5. Returns **only WETH** to user
+
+The aggregator swap is protected by: owner-whitelisted swapper addresses, oracle-enforced minimum outputs, balance snapshot validation, slippage caps (max 10%), and allowance cleanup after every swap.
 
 ### CR Management
 
@@ -79,12 +124,14 @@ Users maintain their collateral ratio with two functions:
 
 | Function | Effect |
 |----------|--------|
-| `addCollateral(wethAmount)` | Deposits extra WETH, increases collateral |
-| `repayDebt(usdcAmount)` | Pays down USDC debt directly |
+| `addCollateral(wethAmount, receiver)` | Deposits extra WETH, increases collateral, mints shares to `receiver` |
+| `repayDebt(usdcAmount, receiver)` | Pays down USDC debt directly, mints shares to `receiver` |
+
+Both functions accept a `receiver` address so the router can mint shares directly to the user without intermediate custody.
 
 ---
 
-## ALM: Three-Position Strategy
+## Transmuter: Three-Position Strategy
 
 Capital is deployed across three concurrent Uniswap V3 positions:
 
@@ -96,8 +143,14 @@ Capital is deployed across three concurrent Uniswap V3 positions:
 
 ### Rebalancing
 
-**Passive** (every 1-4 hours):
-- Withdraws all, collects fees, splits 10/90, redeploys at current price
+**On every deposit/withdraw:**
+- Transmuter removes all liquidity from all 3 positions
+- Collects accrued fees, distributes 10/90 split
+- Re-places all positions at current price with updated balances
+- Every capital flow acts as a passive rebalance
+
+**Passive** (keeper-triggered, every 1-4 hours):
+- Same as above: withdraws all, collects fees, splits 10/90, redeploys at current price
 - No swaps. Zero IL crystallization. Gas only (~$0.50 on L2)
 
 **Active** (emergency):
@@ -111,11 +164,11 @@ Every rebalance verifies: `|spotTick - twapTick| <= 500 ticks` (10-minute TWAP).
 
 ---
 
-## CDP: Lending Pool
+## Arcanum: Lending Pool
 
 **Supply side:** Stablecoin holders deposit USDC and earn yield from 10% of protocol trading fees.
 
-**Borrow side:** Only authorized borrowers (AzothVault) can borrow against ALM LP collateral.
+**Borrow side:** Only authorized borrowers (Athanor) can borrow against Transmuter LP collateral.
 
 ### Collateral Ratio Dynamics
 
@@ -155,29 +208,43 @@ Oracle is independent of pool price. Pool manipulation does not affect CR calcul
 
 ## Project Structure
 
+Each contract lives in its own folder alongside a companion library that holds its pure math logic. This keeps contracts readable (orchestration only) and libraries independently testable.
+
 ```
 src/
-├── AzothVault.sol              User-facing deposit vault
-├── AzothALM.sol                Automated Liquidity Manager
-├── AzothCDP.sol                Collateralized Debt Position
-├── AzothOracle.sol             Chainlink oracle wrapper
+├── vault/
+│   ├── Athanor.sol          ERC-4626 leveraged deposit vault
+│   └── AthanorLib.sol            Pure math: equity, price conversions, token sorting
+├── alm/
+│   ├── Transmuter.sol            3-position Uniswap V3 liquidity manager
+│   └── TransmuterLib.sol              Pure math: shares, liquidity, tick utils, TWAP
+├── cdp/
+│   ├── Arcanum.sol            Collateralized lending pool
+│   └── ArcanumLib.sol              Pure math: fee accrual, CR, liquidation sizing
+├── oracle/
+│   ├── Pythia.sol         Chainlink price oracle wrapper
+│   └── PythiaLib.sol           Pure: price normalization, staleness check, USD value
+├── router/
+│   └── Quintessence.sol         Periphery router — single user entry point for all pools
 ├── interfaces/
-│   ├── IAzothVault.sol
-│   ├── IAzothALM.sol
-│   ├── IAzothCDP.sol
-│   └── IAzothOracle.sol
+│   ├── IAthanor.sol
+│   ├── ITransmuter.sol
+│   ├── IArcanum.sol
+│   ├── IPythia.sol
+│   └── IQuintessence.sol
 └── libraries/
-    ├── AzothErrors.sol         Shared custom errors
-    └── AzothMath.sol           Math utilities
+    ├── AzothErrors.sol         Shared custom errors for all contracts
+    └── AzothMath.sol           Cross-contract decimal math utilities
 
 test/
 ├── helpers/
 │   ├── BaseTest.sol            Deploys full stack on Arbitrum fork
 │   └── SwapHelper.sol          Generates real trading volume
-├── AzothALM.t.sol              ALM unit tests
-├── AzothCDP.t.sol              CDP unit tests
-├── AzothVault.t.sol            Vault unit tests
-├── AzothOracle.t.sol           Oracle unit tests
+├── Transmuter.t.sol              Transmuter unit tests
+├── Arcanum.t.sol              Arcanum unit tests
+├── Athanor.t.sol            Vault unit tests
+├── Pythia.t.sol           Oracle unit tests
+├── Quintessence.t.sol           Router unit tests (16 tests)
 ├── Integration.t.sol           Full lifecycle (11 phases)
 ├── FeeFlow.t.sol               Fee generation and 10/90 split
 ├── ALMExhaustive.t.sol         Share price, dilution, positions
@@ -187,11 +254,22 @@ test/
 └── RealWorldSimulation.t.sol   14 real-world market simulations
 ```
 
+### Library Design
+
+All library functions are `internal` — compiled directly into the calling contract, so there is no extra gas cost from DELEGATECALL. Each library is purely stateless; state is always owned by the contract and passed as arguments.
+
+| Library | Extracted Functions |
+|---------|-------------------|
+| **AthanorLib** | `totalEquityUSD`, `toStableAmount`, `stableToVolatileEquiv/Min`, `sortAmounts`, `unsortAmounts` |
+| **TransmuterLib** | `calcSharesAndAmounts`, `liquidityForAmounts`, `amountsForLiquidity`, `getAmount0/1`, `floorTick`, `boundTick`, `getTwap` |
+| **ArcanumLib** | `pendingFees`, `newFeeDebt`, `collateralRatio`, `stableToUSD`, `calcSeizeAmount` |
+| **PythiaLib** | `validateAnswer`, `normalizePrice`, `tokenValueUSD` |
+
 ---
 
 ## Testing
 
-All 102 tests run against an **Arbitrum mainnet fork** pinned at block `445441371`. Tests verify end-to-end protocol mechanics including fee distribution, share price volatility, rebalancing, and security properties.
+All 118 tests run against an **Arbitrum mainnet fork** pinned at block `445441371`. Tests verify end-to-end protocol mechanics including fee distribution, share price volatility, rebalancing, router routing, and security properties.
 
 ### Setup
 
@@ -210,11 +288,11 @@ source .env && forge test -vv
 ### Test Execution
 
 ```bash
-# Run all tests (102 total)
+# Run all tests (118 total)
 source .env && forge test -vv
 
 # Run specific test suite
-source .env && forge test --match-contract AzothVaultTest -vv
+source .env && forge test --match-contract AthanorTest -vv
 
 # Run specific test with trace
 source .env && forge test --match-test test_depositAndWithdraw -vvv
@@ -223,14 +301,15 @@ source .env && forge test --match-test test_depositAndWithdraw -vvv
 source .env && forge test --gas-report
 ```
 
-### 102 Tests Across 6 Suites
+### 118 Tests Across 7 Suites
 
 | Suite | Tests | Coverage |
 |-------|-------|----------|
-| **AzothOracle.t.sol** | 16 | Chainlink feeds, TWAP validation, deviation checks, decimals |
-| **AzothVault.t.sol** | 6 | Single-asset deposits, withdrawals, share tracking, multi-user flows |
-| **AzothALM.t.sol** | 7 | Liquidity deployment, passive/active rebalancing, position accuracy |
-| **AzothCDP.t.sol** | 6 | Lending operations, collateral ratios, supplier accounting, CR safety |
+| **Pythia.t.sol** | 16 | Chainlink feeds, staleness validation, deviation checks, decimals |
+| **Athanor.t.sol** | 6 | Single-asset deposits, withdrawals, share tracking, multi-user flows |
+| **Transmuter.t.sol** | 7 | Liquidity deployment, passive/active rebalancing, position accuracy |
+| **Arcanum.t.sol** | 6 | Lending operations, collateral ratios, supplier accounting, CR safety |
+| **Quintessence.t.sol** | 16 | Pool registration, routing, deactivation, multi-pool, CR management via router |
 | **Integration.t.sol** | 48 | Full lifecycle flows, fee compounding, multi-step scenarios |
 | **Security.t.sol** | 17 | Reentrancy guards, oracle manipulation, sandwich resistance, access control |
 
@@ -240,10 +319,10 @@ source .env && forge test --gas-report
 ```solidity
 test_vaultSharePrice_correlatesWithALM()
 - User deposits WETH → mints vault shares
-- ALM earns trading fees → increases position value
-- Share price = (ALM value × 0.9) / total shares
-- Positive ALM returns → vault share price rises
-- Negative ALM returns → vault share price falls
+- Transmuter earns trading fees → increases position value
+- Share price = (Transmuter value × 0.9) / total shares
+- Positive Transmuter returns → vault share price rises
+- Negative Transmuter returns → vault share price falls
 ```
 
 #### Fee Distribution Flow
@@ -252,7 +331,7 @@ test_feeDist_90_10_split()
 - Deposit: vault borrows USDC, creates 2x position
 - Trading: Uniswap V3 accumulates fees on position
 - Rebalance: collects all fees, splits 10/90
-- Verify: CDP pool receives 10%, ALM receives 90%
+- Verify: Arcanum receives 10%, Transmuter receives 90%
 - Compound: 90% re-added to positions in next deployment
 ```
 
@@ -279,7 +358,7 @@ test_collateralRatio_boundaries()
 ```solidity
 test_multipleDepositors_fairWithdrawal()
 - User A deposits 1 WETH (enters at 1:1 share ratio)
-- ALM earns 10% fees → share price rises to 1.1
+- Transmuter earns 10% fees → share price rises to 1.1
 - User B deposits 1 WETH (enters at lower share ratio)
 - User A withdraws first (receives more value due to early entry)
 - User B's position protected, no dilution from new deposits
@@ -287,7 +366,7 @@ test_multipleDepositors_fairWithdrawal()
 
 ### Verified Protocol Properties
 
-- **Fee Distribution**: CDP consistently receives 10% ± 0.1% of total fees
+- **Fee Distribution**: Arcanum consistently receives 10% ± 0.1% of total fees
 - **Capital Utilization**: >99.5% of vault capital deployed in Uniswap positions
 - **Leverage Ratio**: Maintains ~200% CR at entry, scales with market price
 - **Oracle Independence**: Pool price manipulation does not affect CR calculations
@@ -304,7 +383,7 @@ test_multipleDepositors_fairWithdrawal()
 
 Fees accumulate in Uniswap V3 positions during trading:
 - WETH/USDC 0.05% fee tier means traders pay 0.05% on each swap
-- Liquidity providers (ALM positions) collect proportional fees based on % of liquidity
+- Liquidity providers (Transmuter positions) collect proportional fees based on % of liquidity
 - Fees are **unclaimed** until explicitly collected during rebalance
 
 ### Fee Collection Flow
@@ -314,7 +393,7 @@ Fees accumulate in Uniswap V3 positions during trading:
 2. Remove all three positions (Wide, Base, Limit)
 3. Collect all accumulated fees from Uniswap
 4. Calculate 10/90 split:
-   - 10% → transferred to CDP pool as supplier bonus
+   - 10% → transferred to Arcanum as supplier bonus
    - 90% → added back to liquidity in fresh deployment
 5. Mint new LP tokens reflecting compounded value
 ```
@@ -325,33 +404,33 @@ Example: 1 WETH deposited
 
 ```
 T=0 Entry:
-- Vault deposits: 1 WETH + 1 USDC (at ~2170 USDC/WETH, borrows from CDP)
-- ALM mints: 1 LP token
+- Vault deposits: 1 WETH + 1 USDC (at ~2170 USDC/WETH, borrows from Arcanum)
+- Transmuter mints: 1 LP token
 - User receives: 1 vault share
 
 T=7 days, $10,000 trading volume:
 - Fees earned: ~$5 (0.05% of volume)
-- Fee split: $4.50 to ALM, $0.50 to CDP suppliers
-- ALM value: 1 WETH + 1 USDC + $4.50
+- Fee split: $4.50 to Transmuter, $0.50 to Arcanum suppliers
+- Transmuter value: 1 WETH + 1 USDC + $4.50
 - New LP tokens minted: 1.0015 (slightly more due to compounding)
 - New vault share price: 1.0015 (value per share increased)
 
 T=30 days:
 - Cumulative fees: ~$20
-- Fee split: $18 to ALM, $2 to CDP
+- Fee split: $18 to Transmuter, $2 to Arcanum
 - Share price: 1.006+ (compounding accelerates growth)
 ```
 
 ### APY Calculation
 
-For stablecoin suppliers in CDP:
+For stablecoin suppliers in Arcanum:
 
 ```
 APY = (Total Fees × 10% / Total Supplied USDC) × (365 / days_elapsed)
 
 Example:
 - Total fees collected: $10,000
-- CDP allocation: 10% = $1,000
+- Arcanum allocation: 10% = $1,000
 - Total USDC supplied: $100,000
 - Days elapsed: 30
 - APY = ($1,000 / $100,000) × (365 / 30) = 12.17% APY
@@ -445,43 +524,66 @@ uint128 liquidity = LiquidityAmounts.getLiquidityForAmounts(
 ### Deposit Flow
 
 ```
-User → AzothVault.deposit(wethAmount)
+User → Athanor.deposit(wethAmount)
   ├─ Transfer WETH from user to vault (via ERC-20 safe transfer)
-  ├─ Approve USDC spend (unlimited, one-time)
-  ├─ AzothVault → AzothCDP.borrow(usdcAmount, collateral)
-  │   ├─ Validate CR ≥ 200%
+  ├─ Athanor → Arcanum.borrow(usdcAmount)
   │   └─ Return USDC to vault
-  ├─ AzothVault → AzothALM.addLiquidity(wethAmount, usdcAmount)
-  │   ├─ Deploy across all three positions
-  │   ├─ Mint ALM LP tokens
+  ├─ Athanor → Transmuter.deposit(wethAmount, usdcAmount)
+  │   ├─ Remove ALL existing liquidity (passive rebalance)
+  │   ├─ Collect fees, send 10% to Arcanum
+  │   ├─ Pull new tokens from vault
+  │   ├─ Re-place all positions at current tick with combined balance
+  │   ├─ Mint Transmuter LP tokens
   │   └─ Return LP token amount
-  ├─ AzothVault → AzothCDP.addCollateral(almLpTokens)
-  │   └─ Post ALM tokens as debt collateral
+  ├─ Athanor → Arcanum.postCollateral(lpTokens)
+  │   └─ Post Transmuter LP tokens as debt collateral
   └─ Mint vault shares to user
 ```
 
-### Withdrawal Flow
+### Withdrawal Flow (Standard)
 
 ```
-User → AzothVault.withdraw(shares)
+User → Athanor.withdraw(shares) or redeem(shares)
   ├─ Burn user's vault shares
-  ├─ Calculate proportional ALM LP tokens to remove
-  ├─ AzothVault → AzothCDP.removeCollateral(almLpTokens)
-  ├─ AzothVault → AzothALM.removeLiquidity(almLpTokens)
-  │   ├─ Remove from all three positions
-  │   ├─ Collect accrued fees
-  │   └─ Return WETH + USDC
-  ├─ AzothVault → AzothCDP.repayDebt(usdcDebtAmount)
+  ├─ Calculate proportional Transmuter LP tokens to remove
+  ├─ Athanor → Arcanum.withdrawCollateral(lpTokens)
+  ├─ Athanor → Transmuter.withdraw(lpTokens)
+  │   ├─ Remove ALL liquidity from pool (passive rebalance)
+  │   ├─ Collect fees, send 10% to Arcanum
+  │   ├─ Send user's proportional share
+  │   └─ Re-place remaining liquidity at current tick
+  ├─ Athanor → Arcanum.repay(usdcDebtAmount)
   │   └─ Pay back borrowed USDC
-  └─ Transfer remaining tokens to user
+  └─ Transfer WETH + leftover USDC to user
+```
+
+### Withdrawal Flow (Single-Asset via DEX Aggregator)
+
+```
+User → Athanor.withdrawWithSwap(shares, slippageBps, swapper, swapPayload, receiver)
+  ├─ Validate: swapper is whitelisted, slippage ≤ 10%
+  ├─ Burn shares, unwind Transmuter position (same as above)
+  ├─ Repay debt with available stables
+  ├─ If stables short:
+  │   ├─ Approve volatile to whitelisted swapper (oracle max + slippage)
+  │   ├─ Execute swapper.call(swapPayload) — WETH→USDC
+  │   ├─ Validate: stables received ≥ debt, volatile spent ≤ max
+  │   ├─ Clear allowance
+  │   └─ Repay remaining debt
+  ├─ If leftover stables:
+  │   ├─ Approve stables to swapper
+  │   ├─ Execute swapper.call(swapPayload) — USDC→WETH
+  │   ├─ Validate: volatile received ≥ oracle minimum
+  │   └─ Clear allowance
+  └─ Transfer only WETH to receiver
 ```
 
 ### Rebalance Flow
 
 ```
-Keeper → AzothALM.rebalancePassive() OR rebalanceActive()
+Keeper → Transmuter.rebalancePassive() OR rebalanceActive()
   ├─ Fetch current pool price/tick
-  ├─ AzothALM → AzothOracle.validatePrice()
+  ├─ Transmuter → Pythia.validatePrice()
   │   ├─ Check TWAP vs spot
   │   └─ Revert if deviation >5%
   ├─ For each position:
@@ -489,9 +591,9 @@ Keeper → AzothALM.rebalancePassive() OR rebalanceActive()
   │   ├─ Collect fees
   │   └─ Receive WETH + USDC + fees
   ├─ Calculate 10/90 fee split
-  ├─ AzothALM → AzothCDP.claimFees() (transfer 10%)
+  ├─ Transmuter → Arcanum.claimFees() (transfer 10%)
   ├─ Redeploy remaining 90% + all tokens across positions
-  └─ Mint new ALM LP tokens (reflects compounded value)
+  └─ Mint new Transmuter LP tokens (reflects compounded value)
 ```
 
 ---
@@ -522,13 +624,17 @@ forge fmt        # Format
 
 | Attack | Mitigation | Code |
 |--------|-----------|------|
-| **Flashloan Oracle Manipulation** | TWAP validation with 5% deviation check | `AzothOracle.validatePrice()` |
+| **Flashloan Oracle Manipulation** | TWAP validation with 5% deviation check | `Transmuter._checkTwap()` |
 | **Reentrancy** | ReentrancyGuard on state-changing functions | `@OpenZeppelin ReentrancyGuard` |
-| **Donation Attack** | Minimum liquidity lock (1000 LP tokens to address(0)) | `AzothALM._depositInternal()` |
-| **Pool Price Manipulation** | Chainlink feeds used for CR valuation, not pool price | `AzothOracle.getPriceWETHUSDC()` |
-| **Sandwich During Rebalance** | Limit orders used for rebalancing, no user-initiated swaps | `AzothALM.rebalancePassive()` |
-| **Unauthorized Deposits** | ALM deposit only callable by authorized Vault | `onlyVault` modifier |
+| **Donation Attack** | Minimum liquidity lock (1000 LP tokens to address(0xdead)) | `Transmuter.deposit()` |
+| **Pool Price Manipulation** | Chainlink feeds used for CR valuation, not pool price | `Pythia.getPrice()` |
+| **Sandwich During Rebalance** | Limit orders used for rebalancing, no user-initiated swaps | `Transmuter.rebalance()` |
+| **Unauthorized Deposits** | Transmuter deposit only callable by authorized Athanor | `onlyVault` modifier |
 | **Unauthorized Rebalance** | Rebalance only callable by keeper or owner | `onlyKeeper` modifier |
+| **Malicious Swap Router** | Owner-whitelisted swapper addresses only | `Athanor.allowedSwappers` |
+| **Swap Output Manipulation** | Oracle-enforced minimum outputs + balance snapshots | `Athanor.withdrawWithSwap()` |
+| **Allowance Exploit** | Allowance set to 0 after every external swap call | `forceApprove(swapper, 0)` |
+| **Swapper targeting protocol** | Swapper cannot be vault, Transmuter, or Arcanum address | `withdrawWithSwap()` validation |
 
 ### Contract Patterns
 
@@ -628,8 +734,15 @@ forge script script/Deploy.s.sol \
 1. **Verify Oracle Feeds**: Confirm Chainlink feed addresses are correct for Arbitrum
 2. **Initialize Proxy**: Call `initialize()` on each proxy to set initial owner/keeper
 3. **Test on Testnet First**: Deploy on Arbitrum Goerli before mainnet
-4. **Whitelist Borrower**: Add Vault address to CDP authorized borrowers
+4. **Whitelist Borrower**: Add Athanor address to Arcanum authorized borrowers
 5. **Configure Keeper**: Set keeper address for automated rebalancing
+6. **Whitelist DEX Aggregators**: Add trusted swapper addresses for `withdrawWithSwap`:
+   ```bash
+   # Example: whitelist 1inch, 0x, and Odos on Arbitrum
+   cast send $VAULT "setAllowedSwapper(address,bool)" 0x111111125421cA6dc452d289314280a0f8842A65 true  # 1inch V6
+   cast send $VAULT "setAllowedSwapper(address,bool)" 0xDef1C0ded9bec7F1a1670819833240f027b25EfF true  # 0x Exchange Proxy
+   cast send $VAULT "setAllowedSwapper(address,bool)" 0xa669e7A0d4b3e4Fa48af2dE86BD4CD7126Be4e13 true  # Odos V2
+   ```
 
 ---
 
@@ -650,13 +763,13 @@ via_ir = true                 # IR compilation reduces bytecode ~15%
 
 | Operation | Gas | Cost ($) | Notes |
 |-----------|-----|----------|-------|
-| First Deposit | 820,000 | ~$0.08 | Position deployment, CDP setup |
+| First Deposit | 820,000 | ~$0.08 | Position deployment, Arcanum setup |
 | Subsequent Deposit | 750,000 | ~$0.07 | Same positions, liquidity add only |
 | Withdraw | 680,000 | ~$0.07 | Remove liquidity, repay debt |
 | Passive Rebalance | 500,000 | ~$0.05 | Limit order removal/redeploy only |
 | Active Rebalance | 1,200,000 | ~$0.12 | Full position redeploy with swap |
-| CDP Supply | 95,000 | ~$0.01 | Simple USDC deposit |
-| CDP Borrow | 300,000 | ~$0.03 | Collateral validation included |
+| Arcanum Supply | 95,000 | ~$0.01 | Simple USDC deposit |
+| Arcanum Borrow | 300,000 | ~$0.03 | Collateral validation included |
 
 ### Optimization Techniques
 
@@ -683,7 +796,7 @@ via_ir = true                 # IR compilation reduces bytecode ~15%
 
 ```bash
 # Manual rebalancing (daily recommended)
-cast send $ALM_ADDRESS "rebalancePassive()" --rpc-url $ARB_RPC_URL --private-key $PRIVATE_KEY
+cast send $TRANSMUTER_ADDRESS "rebalancePassive()" --rpc-url $ARB_RPC_URL --private-key $PRIVATE_KEY
 
 # Or use automation service:
 # - Gelato: Automated execution on time/block interval

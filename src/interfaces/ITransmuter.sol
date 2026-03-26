@@ -4,7 +4,7 @@ pragma solidity 0.8.26;
 import { IUniswapV3Pool } from "@uniswap/v3-core/contracts/interfaces/IUniswapV3Pool.sol";
 import { IERC20 } from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 
-interface IAzothALM {
+interface ITransmuter {
     struct ALMStorage {
         IUniswapV3Pool pool;
         IERC20 token0;

@@ -2,17 +2,17 @@
 pragma solidity 0.8.26;
 
 import "forge-std/Test.sol";
-import { AzothCDP } from "../src/AzothCDP.sol";
-import { AzothALM } from "../src/AzothALM.sol";
-import { AzothOracle } from "../src/AzothOracle.sol";
+import { Arcanum } from "../src/cdp/Arcanum.sol";
+import { Transmuter } from "../src/alm/Transmuter.sol";
+import { Pythia } from "../src/oracle/Pythia.sol";
 import { ERC1967Proxy } from "@openzeppelin/contracts/proxy/ERC1967/ERC1967Proxy.sol";
 import { IERC20 } from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import { AzothErrors } from "../src/libraries/AzothErrors.sol";
 
-contract AzothCDPTest is Test {
-    AzothCDP cdp;
-    AzothALM alm;
-    AzothOracle oracle;
+contract ArcanumTest is Test {
+    Arcanum cdp;
+    Transmuter alm;
+    Pythia oracle;
 
     address constant POOL = 0xC6962004f452bE9203591991D15f6b388e09E8D0;
     address constant WETH = 0x82aF49447D8a07e3bd95BD0d56f35241523fBab1;
@@ -29,27 +29,26 @@ contract AzothCDPTest is Test {
         vm.createSelectFork(vm.envString("ARB_RPC_URL"), vm.envUint("FORK_BLOCK_NUMBER"));
 
         // Deploy Oracle
-        AzothOracle oracleImpl = new AzothOracle();
-        oracle = AzothOracle(address(new ERC1967Proxy(address(oracleImpl), abi.encodeCall(AzothOracle.initialize, (owner)))));
+        Pythia oracleImpl = new Pythia();
+        oracle = Pythia(address(new ERC1967Proxy(address(oracleImpl), abi.encodeCall(Pythia.initialize, (owner)))));
         oracle.setOracle(WETH, ETH_USD_FEED, 86400, 18);
         oracle.setOracle(USDC, USDC_USD_FEED, 86400, 6);
 
         // Deploy ALM
-        AzothALM almImpl = new AzothALM();
-        alm = AzothALM(
+        Transmuter almImpl = new Transmuter();
+        alm = Transmuter(
             address(
                 new ERC1967Proxy(
                     address(almImpl),
-                    abi.encodeCall(AzothALM.initialize, (POOL, owner, owner, 2230, 5300, 490, 100_000, 100_000, 3600, 500, 600, type(uint256).max))
+                    abi.encodeCall(Transmuter.initialize, (POOL, owner, owner, 2230, 5300, 490, 100_000, 100_000, 3600, 500, 600, type(uint256).max))
                 )
             )
         );
         alm.setVault(address(this)); // test contract acts as vault for ALM
 
         // Deploy CDP
-        AzothCDP cdpImpl = new AzothCDP();
-        cdp =
-            AzothCDP(address(new ERC1967Proxy(address(cdpImpl), abi.encodeCall(AzothCDP.initialize, (USDC, address(alm), address(oracle), 6, 1.3e18, owner)))));
+        Arcanum cdpImpl = new Arcanum();
+        cdp = Arcanum(address(new ERC1967Proxy(address(cdpImpl), abi.encodeCall(Arcanum.initialize, (USDC, address(alm), address(oracle), 6, 1.3e18, owner)))));
         cdp.setAuthorizedBorrower(vault, true);
 
         // Seed the ALM with some liquidity so shares have value

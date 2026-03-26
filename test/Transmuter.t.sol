@@ -2,14 +2,14 @@
 pragma solidity 0.8.26;
 
 import "forge-std/Test.sol";
-import { AzothALM } from "../src/AzothALM.sol";
+import { Transmuter } from "../src/alm/Transmuter.sol";
 import { ERC1967Proxy } from "@openzeppelin/contracts/proxy/ERC1967/ERC1967Proxy.sol";
 import { IERC20 } from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import { IUniswapV3Pool } from "@uniswap/v3-core/contracts/interfaces/IUniswapV3Pool.sol";
 import { AzothErrors } from "../src/libraries/AzothErrors.sol";
 
-contract AzothALMTest is Test {
-    AzothALM alm;
+contract TransmuterTest is Test {
+    Transmuter alm;
 
     address constant POOL = 0xC6962004f452bE9203591991D15f6b388e09E8D0;
     address constant WETH = 0x82aF49447D8a07e3bd95BD0d56f35241523fBab1;
@@ -27,11 +27,11 @@ contract AzothALMTest is Test {
         vm.createSelectFork(vm.envString("ARB_RPC_URL"), vm.envUint("FORK_BLOCK_NUMBER"));
 
         // Deploy ALM behind proxy
-        AzothALM impl = new AzothALM();
+        Transmuter impl = new Transmuter();
         ERC1967Proxy proxy = new ERC1967Proxy(
             address(impl),
             abi.encodeCall(
-                AzothALM.initialize,
+                Transmuter.initialize,
                 (
                     POOL,
                     owner,
@@ -48,7 +48,7 @@ contract AzothALMTest is Test {
                 )
             )
         );
-        alm = AzothALM(address(proxy));
+        alm = Transmuter(address(proxy));
 
         // For testing, this contract acts as vault
         vault = address(this);
