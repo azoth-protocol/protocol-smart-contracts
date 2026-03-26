@@ -1,9 +1,10 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: UNLICENSED
 pragma solidity 0.8.26;
 
 import { OwnableUpgradeable } from "@openzeppelin/contracts-upgradeable/access/OwnableUpgradeable.sol";
+import { PausableUpgradeable } from "@openzeppelin/contracts-upgradeable/utils/PausableUpgradeable.sol";
 import { UUPSUpgradeable } from "@openzeppelin/contracts-upgradeable/proxy/utils/UUPSUpgradeable.sol";
-import { ReentrancyGuard } from "@openzeppelin/contracts/utils/ReentrancyGuard.sol";
+import { ReentrancyGuardTransient } from "@openzeppelin/contracts/utils/ReentrancyGuardTransient.sol";
 import { SafeERC20, IERC20 } from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
 import { Math } from "@openzeppelin/contracts/utils/math/Math.sol";
 import { IArcanum } from "../interfaces/IArcanum.sol";
@@ -18,12 +19,12 @@ import { ArcanumLib } from "./ArcanumLib.sol";
 ///         Liquidations are permissionless — any address may repay an undercollateralized
 ///         position and receive the seized ALM shares plus a bonus.
 /// @dev    UUPS upgradeable. Pure math is delegated to ArcanumLib.
-contract Arcanum is IArcanum, OwnableUpgradeable, ReentrancyGuard, UUPSUpgradeable {
+contract Arcanum is IArcanum, OwnableUpgradeable, PausableUpgradeable, ReentrancyGuardTransient, UUPSUpgradeable {
     using SafeERC20 for IERC20;
 
     uint256 constant WAD = 1e18;
-    uint256 constant LIQUIDATION_BONUS = 500; // 5% in basis points
     uint256 constant BP = 10_000;
+    uint256 constant MAX_LIQUIDATION_BONUS = 2000; // 20% cap
 
     // ═══════════════════════════════════════════════════════════
     //                        STORAGE
@@ -52,6 +53,12 @@ contract Arcanum is IArcanum, OwnableUpgradeable, ReentrancyGuard, UUPSUpgradeab
     /// @notice Total stable tokens currently borrowed (outstanding debt).
     uint256 public totalBorrowed;
 
+    /// @notice Tracks the total fees received, used to verify notifyFees transfers.
+    uint256 public totalFeesReceived;
+
+    /// @notice Tracks the total fees claimed by suppliers, used in notifyFees balance check.
+    uint256 public totalFeesClaimed;
+
     /// @notice Global accumulated fee per unit of supply (WAD-scaled).
     ///         Increases monotonically as fees are notified via `notifyFees`.
     uint256 public accFeePerSupply;
@@ -69,6 +76,9 @@ contract Arcanum is IArcanum, OwnableUpgradeable, ReentrancyGuard, UUPSUpgradeab
     /// @notice Minimum collateral ratio before a position can be liquidated (WAD).
     ///         E.g. 1.3e18 means the position must exceed 130% CR or be at liquidation risk.
     uint256 public liquidationCR;
+
+    /// @notice Liquidation bonus in basis points (e.g. 500 = 5%).
+    uint256 public liquidationBonus;
 
     /// @notice Addresses permitted to call `borrow` and `postCollateral`.
     mapping(address => bool) public authorizedBorrowers;
@@ -95,6 +105,7 @@ contract Arcanum is IArcanum, OwnableUpgradeable, ReentrancyGuard, UUPSUpgradeab
         oracle = IPythia(_oracle);
         stableDecimals = _stableDecimals;
         liquidationCR = _liquidationCR;
+        liquidationBonus = 500; // 5% default
     }
 
     /// @inheritdoc UUPSUpgradeable
@@ -127,6 +138,32 @@ contract Arcanum is IArcanum, OwnableUpgradeable, ReentrancyGuard, UUPSUpgradeab
         liquidationCR = _liquidationCR;
     }
 
+    /// @notice Update the liquidation bonus.
+    /// @param _liquidationBonus New bonus in basis points (e.g. 500 = 5%). Max 20%.
+    function setLiquidationBonus(uint256 _liquidationBonus) external onlyOwner {
+        if (_liquidationBonus > MAX_LIQUIDATION_BONUS) revert AzothErrors.ExceedsBounds();
+        liquidationBonus = _liquidationBonus;
+    }
+
+    /// @notice Pause critical state-changing functions.
+    function pause() external onlyOwner {
+        _pause();
+    }
+
+    /// @notice Unpause the contract.
+    function unpause() external onlyOwner {
+        _unpause();
+    }
+
+    /// @notice Recover tokens accidentally sent to this contract.
+    ///         Cannot sweep the stable asset (protected supplier funds) or the ALM token (collateral).
+    /// @param token  ERC-20 token address to recover.
+    /// @param to     Recipient address.
+    function sweepToken(address token, address to) external onlyOwner {
+        if (token == address(stableAsset) || token == address(almToken)) revert AzothErrors.NotAuthorized();
+        IERC20(token).safeTransfer(to, IERC20(token).balanceOf(address(this)));
+    }
+
     // ═══════════════════════════════════════════════════════════
     //                       SUPPLY SIDE
     // ═══════════════════════════════════════════════════════════
@@ -134,19 +171,19 @@ contract Arcanum is IArcanum, OwnableUpgradeable, ReentrancyGuard, UUPSUpgradeab
     /// @notice Deposit stablecoins to earn a share of ALM trading fees.
     ///         Any pending fees are claimed before the balance is updated.
     /// @param amount  Stable token amount to deposit (native decimals).
-    function supply(uint256 amount) external nonReentrant {
+    function supply(uint256 amount) external nonReentrant whenNotPaused {
         _claimFees(msg.sender);
         stableAsset.safeTransferFrom(msg.sender, address(this), amount);
         suppliedAmount[msg.sender] += amount;
         totalSupplied += amount;
-        supplierFeeDebt[msg.sender] = ArcanumLib.newFeeDebt(suppliedAmount[msg.sender], accFeePerSupply);
+        supplierFeeDebt[msg.sender] = ArcanumLib.newFeeDebt(suppliedAmount[msg.sender], accFeePerSupply); // re-sync after balance change
         emit Supplied(msg.sender, amount);
     }
 
     /// @notice Withdraw previously supplied stablecoins.
     ///         Pending fees are claimed first. Reverts if insufficient liquidity is available.
     /// @param amount  Stable token amount to withdraw (native decimals).
-    function withdrawSupply(uint256 amount) external nonReentrant {
+    function withdrawSupply(uint256 amount) external nonReentrant whenNotPaused {
         _claimFees(msg.sender);
         if (suppliedAmount[msg.sender] < amount) revert AzothErrors.InsufficientSupply();
         if (availableLiquidity() < amount) revert AzothErrors.InsufficientLiquidity();
@@ -161,7 +198,6 @@ contract Arcanum is IArcanum, OwnableUpgradeable, ReentrancyGuard, UUPSUpgradeab
     ///         Updates the fee-debt snapshot to prevent future double-claiming.
     function claimFees() external nonReentrant {
         _claimFees(msg.sender);
-        supplierFeeDebt[msg.sender] = ArcanumLib.newFeeDebt(suppliedAmount[msg.sender], accFeePerSupply);
     }
 
     // ═══════════════════════════════════════════════════════════
@@ -171,11 +207,18 @@ contract Arcanum is IArcanum, OwnableUpgradeable, ReentrancyGuard, UUPSUpgradeab
     /// @notice Borrow stablecoins against posted ALM LP collateral.
     ///         Only authorized borrowers (Athanor) may call this.
     /// @param amount  Stable amount to borrow (native decimals).
-    function borrow(uint256 amount) external onlyAuthorizedBorrower nonReentrant {
+    function borrow(uint256 amount) external onlyAuthorizedBorrower nonReentrant whenNotPaused {
         if (availableLiquidity() < amount) revert AzothErrors.InsufficientLiquidity();
         positions[msg.sender].debt += amount;
         totalBorrowed += amount;
         stableAsset.safeTransfer(msg.sender, amount);
+        // Note: No post-borrow CR check here because the only authorized borrower (Athanor)
+        // manages CR atomically: borrow → deposit to ALM → postCollateral in a single tx.
+        // Adding a check here would break that flow since debt increases before collateral is posted.
+        // If non-atomic borrowers are ever supported, uncomment:
+        // if (positions[msg.sender].collateral > 0 && getCollateralRatio(msg.sender) < liquidationCR) {
+        //     revert AzothErrors.CRTooLow();
+        // }
         emit Borrowed(msg.sender, amount);
     }
 
@@ -201,8 +244,7 @@ contract Arcanum is IArcanum, OwnableUpgradeable, ReentrancyGuard, UUPSUpgradeab
     }
 
     /// @notice Withdraw previously posted ALM LP collateral.
-    ///         For authorized borrowers (Athanor), the CR check is skipped because
-    ///         the vault manages collateral atomically in a single atomic transaction.
+    ///         For authorized borrowers the CR check is deferred — call `checkCR` after atomic ops.
     ///         External callers must remain above `liquidationCR` after withdrawal.
     /// @param almShares  ALM LP token amount to retrieve.
     function withdrawCollateral(uint256 almShares) external nonReentrant {
@@ -216,6 +258,16 @@ contract Arcanum is IArcanum, OwnableUpgradeable, ReentrancyGuard, UUPSUpgradeab
         emit CollateralWithdrawn(msg.sender, almShares);
     }
 
+    /// @notice Verify that an authorized borrower's position is healthy after an atomic operation.
+    ///         Must be called at the end of any multi-step borrow/withdraw sequence.
+    function checkCR() external view {
+        BorrowerPosition memory pos = positions[msg.sender];
+        if (pos.debt > 0) {
+            if (pos.collateral == 0) revert AzothErrors.CRTooLow();
+            if (getCollateralRatio(msg.sender) < liquidationCR) revert AzothErrors.CRTooLow();
+        }
+    }
+
     // ═══════════════════════════════════════════════════════════
     //                     FEE DISTRIBUTION
     // ═══════════════════════════════════════════════════════════
@@ -225,7 +277,12 @@ contract Arcanum is IArcanum, OwnableUpgradeable, ReentrancyGuard, UUPSUpgradeab
     ///         No-op if `totalSupplied` is zero (no suppliers to distribute to).
     /// @param amount  Stable fee amount received (native decimals).
     function notifyFees(uint256 amount) external {
+        if (msg.sender != address(almToken)) revert AzothErrors.NotAuthorized();
         if (amount > 0 && totalSupplied > 0) {
+            uint256 actualBalance = stableAsset.balanceOf(address(this));
+            uint256 expectedMin = totalSupplied - totalBorrowed + (totalFeesReceived - totalFeesClaimed) + amount;
+            if (actualBalance < expectedMin) revert AzothErrors.InsufficientLiquidity();
+            totalFeesReceived += amount;
             accFeePerSupply += (amount * WAD) / totalSupplied;
         }
     }
@@ -239,7 +296,7 @@ contract Arcanum is IArcanum, OwnableUpgradeable, ReentrancyGuard, UUPSUpgradeab
     ///         the repaid value plus a 5% liquidation bonus.
     /// @param borrower    Address of the undercollateralized position owner.
     /// @param debtToRepay Stable amount to repay on behalf of the borrower (native decimals).
-    function liquidate(address borrower, uint256 debtToRepay) external nonReentrant {
+    function liquidate(address borrower, uint256 debtToRepay) external nonReentrant whenNotPaused {
         BorrowerPosition storage pos = positions[borrower];
         if (getCollateralRatio(borrower) >= liquidationCR) revert AzothErrors.PositionHealthy();
         if (debtToRepay > pos.debt) revert AzothErrors.ExceedsDebt();
@@ -247,13 +304,20 @@ contract Arcanum is IArcanum, OwnableUpgradeable, ReentrancyGuard, UUPSUpgradeab
         uint256 debtValueUSD = ArcanumLib.stableToUSD(debtToRepay, oracle.getPrice(address(stableAsset)), stableDecimals);
         uint256 totalCollValueUSD = collateralValueOf(borrower);
 
-        uint256 almSharesToSeize = ArcanumLib.calcSeizeAmount(debtToRepay, debtValueUSD, totalCollValueUSD, pos.collateral, LIQUIDATION_BONUS, BP);
+        uint256 almSharesToSeize = ArcanumLib.calcSeizeAmount(debtToRepay, debtValueUSD, totalCollValueUSD, pos.collateral, liquidationBonus, BP);
 
         stableAsset.safeTransferFrom(msg.sender, address(this), debtToRepay);
         pos.debt -= debtToRepay;
         totalBorrowed -= debtToRepay;
         pos.collateral -= almSharesToSeize;
         almToken.safeTransfer(msg.sender, almSharesToSeize);
+
+        // Ensure partial liquidation either closes the position or brings CR above threshold
+        if (pos.debt > 0) {
+            if (pos.collateral == 0) revert AzothErrors.CRTooLow();
+            uint256 newCR = getCollateralRatio(borrower);
+            if (newCR < liquidationCR) revert AzothErrors.CRTooLow();
+        }
 
         emit Liquidated(borrower, msg.sender, debtToRepay, almSharesToSeize);
     }
@@ -306,7 +370,9 @@ contract Arcanum is IArcanum, OwnableUpgradeable, ReentrancyGuard, UUPSUpgradeab
     /// @notice Stablecoins available to borrow (totalSupplied − totalBorrowed).
     /// @return  Available liquidity in native stable decimals.
     function availableLiquidity() public view returns (uint256) {
-        return totalSupplied - totalBorrowed;
+        uint256 accounting = totalSupplied - totalBorrowed;
+        uint256 actual = stableAsset.balanceOf(address(this));
+        return accounting < actual ? accounting : actual;
     }
 
     /// @notice Unclaimed fee yield for a supplier.
@@ -322,12 +388,19 @@ contract Arcanum is IArcanum, OwnableUpgradeable, ReentrancyGuard, UUPSUpgradeab
 
     /// @dev Claim and transfer any pending fees to `supplier_`.
     ///      Must be called before any balance mutation to keep accounting consistent.
+    ///      Caps at actual fee balance to prevent rounding-induced insolvency.
     function _claimFees(address supplier_) internal {
         uint256 pending_ = ArcanumLib.pendingFees(suppliedAmount[supplier_], accFeePerSupply, supplierFeeDebt[supplier_]);
         if (pending_ > 0) {
-            stableAsset.safeTransfer(supplier_, pending_);
-            emit FeesClaimed(supplier_, pending_);
+            uint256 feeBalance = stableAsset.balanceOf(address(this)) - totalSupplied + totalBorrowed;
+            if (pending_ > feeBalance) pending_ = feeBalance;
+            if (pending_ > 0) {
+                totalFeesClaimed += pending_;
+                stableAsset.safeTransfer(supplier_, pending_);
+                emit FeesClaimed(supplier_, pending_);
+            }
         }
+        supplierFeeDebt[supplier_] = ArcanumLib.newFeeDebt(suppliedAmount[supplier_], accFeePerSupply);
     }
 
     /// @dev Fetch the ALM pool's current total token amounts via staticcall.

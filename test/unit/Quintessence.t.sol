@@ -1,12 +1,12 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: UNLICENSED
 pragma solidity 0.8.26;
 
-import { Quintessence } from "../src/router/Quintessence.sol";
+import { Quintessence } from "../../src/router/Quintessence.sol";
 import { ERC1967Proxy } from "@openzeppelin/contracts/proxy/ERC1967/ERC1967Proxy.sol";
 import { IERC20 } from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
-import { IAthanor } from "../src/interfaces/IAthanor.sol";
-import { AzothErrors } from "../src/libraries/AzothErrors.sol";
-import { BaseTest } from "./helpers/BaseTest.sol";
+import { IAthanor } from "../../src/interfaces/IAthanor.sol";
+import { AzothErrors } from "../../src/libraries/AzothErrors.sol";
+import { BaseTest } from "../helpers/BaseTest.sol";
 
 /// @title Quintessence Tests
 /// @notice Verifies the periphery router routes correctly to registered pools.

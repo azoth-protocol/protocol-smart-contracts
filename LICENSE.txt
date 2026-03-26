@@ -1,0 +1,13 @@
+Copyright (c) 2026 Azoth. All Rights Reserved.
+
+This software, including all smart contracts, source code, and associated documentation (collectively, the "Software"), is the proprietary property of Azoth.
+
+No license, express or implied, is granted to any person or entity to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software. 
+
+You may not:
+1. Copy or reproduce any part of the Software.
+2. Modify, translate, or create derivative works based on the Software.
+3. Distribute, transmit, or publicly display the Software.
+4. Use the Software for any commercial or non-commercial purpose without explicit prior written permission from the copyright owner.
+
+Any unauthorized use, reproduction, or distribution of this Software is strictly prohibited and may result in civil and criminal penalties.

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: UNLICENSED
 pragma solidity 0.8.26;
 
 import { IUniswapV3Pool } from "@uniswap/v3-core/contracts/interfaces/IUniswapV3Pool.sol";
@@ -21,11 +21,15 @@ interface ITransmuter {
         // Rebalance state
         int24 lastTick;
         uint40 lastTimestamp;
+        uint40 lastRebalanceTimestamp;
         // Config
         uint24 wideRangeWeight;
-        int24 wideThreshold;
-        int24 baseThreshold;
-        int24 limitThreshold;
+        int24 wideLowerThreshold;
+        int24 wideUpperThreshold;
+        int24 baseLowerThreshold;
+        int24 baseUpperThreshold;
+        int24 limitLowerThreshold;
+        int24 limitUpperThreshold;
         uint32 period;
         int24 maxTwapDeviation;
         uint32 twapDuration;
@@ -34,10 +38,13 @@ interface ITransmuter {
         address cdp;
         // Access
         address owner;
+        address pendingOwner;
         address vault;
         address keeper;
         // Cap
         uint256 maxTotalSupply;
+        // Swapper whitelist
+        mapping(address => bool) allowedSwappers;
     }
 
     struct ExternalRebalanceParams {
@@ -56,10 +63,32 @@ interface ITransmuter {
 
     function rebalance() external;
     function activeRebalance(ExternalRebalanceParams memory swapParams) external;
+
+    struct ALMConfig {
+        int24 wideLowerThreshold;
+        int24 wideUpperThreshold;
+        int24 baseLowerThreshold;
+        int24 baseUpperThreshold;
+        int24 limitLowerThreshold;
+        int24 limitUpperThreshold;
+        uint24 wideRangeWeight;
+        uint24 cdpFeeShare;
+        uint32 period;
+        int24 maxTwapDeviation;
+        uint32 twapDuration;
+        uint256 maxTotalSupply;
+        address keeper;
+        address vault;
+        address cdp;
+        int24 lastTick;
+        uint40 lastRebalanceTimestamp;
+    }
+
     function getTotalAmounts() external view returns (uint256 total0, uint256 total1);
     function getBalance0() external view returns (uint256);
     function getBalance1() external view returns (uint256);
     function getPositions() external view returns (int24[2][3] memory);
+    function getConfig() external view returns (ALMConfig memory);
     function pool() external view returns (IUniswapV3Pool);
     function token0() external view returns (address);
     function token1() external view returns (address);
@@ -68,4 +97,5 @@ interface ITransmuter {
     event Withdraw(address indexed sender, address indexed to, uint256 shares, uint256 amount0, uint256 amount1);
     event Rebalance(int24 tick, uint256 totalAmount0, uint256 totalAmount1, uint256 totalSupply);
     event FeesDistributed(uint256 cdpFees0, uint256 cdpFees1, uint256 compounded0, uint256 compounded1);
+    event OwnershipTransferred(address indexed previousOwner, address indexed newOwner);
 }

@@ -1,10 +1,10 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: UNLICENSED
 pragma solidity 0.8.26;
 
 import "forge-std/Test.sol";
-import { Pythia } from "../src/oracle/Pythia.sol";
+import { Pythia } from "../../src/oracle/Pythia.sol";
 import { ERC1967Proxy } from "@openzeppelin/contracts/proxy/ERC1967/ERC1967Proxy.sol";
-import { AzothErrors } from "../src/libraries/AzothErrors.sol";
+import { AzothErrors } from "../../src/libraries/AzothErrors.sol";
 
 contract PythiaTest is Test {
     Pythia oracle;

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: UNLICENSED
 pragma solidity 0.8.26;
 
 import { OwnableUpgradeable } from "@openzeppelin/contracts-upgradeable/access/OwnableUpgradeable.sol";
@@ -63,7 +63,10 @@ contract Pythia is IPythia, OwnableUpgradeable, UUPSUpgradeable {
         // Validate the feed is alive before committing to storage
         PythiaLib.validateAnswer(price, updatedAt, heartbeat);
 
-        oracles[token] = OracleConfig({ feed: feed, feedDecimals: priceFeed.decimals(), heartbeat: heartbeat, tokenDecimals: tokenDecimals });
+        uint8 feedDecimals = priceFeed.decimals();
+        if (feedDecimals > 18) revert AzothErrors.ExceedsBounds();
+
+        oracles[token] = OracleConfig({ feed: feed, feedDecimals: feedDecimals, heartbeat: heartbeat, tokenDecimals: tokenDecimals });
 
         emit OracleSet(token, feed, heartbeat);
     }

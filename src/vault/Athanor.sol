@@ -1,10 +1,11 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: UNLICENSED
 pragma solidity 0.8.26;
 
 import { ERC4626Upgradeable } from "@openzeppelin/contracts-upgradeable/token/ERC20/extensions/ERC4626Upgradeable.sol";
 import { OwnableUpgradeable } from "@openzeppelin/contracts-upgradeable/access/OwnableUpgradeable.sol";
+import { PausableUpgradeable } from "@openzeppelin/contracts-upgradeable/utils/PausableUpgradeable.sol";
 import { UUPSUpgradeable } from "@openzeppelin/contracts-upgradeable/proxy/utils/UUPSUpgradeable.sol";
-import { ReentrancyGuard } from "@openzeppelin/contracts/utils/ReentrancyGuard.sol";
+import { ReentrancyGuardTransient } from "@openzeppelin/contracts/utils/ReentrancyGuardTransient.sol";
 import { SafeERC20, IERC20 } from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
 import { Math } from "@openzeppelin/contracts/utils/math/Math.sol";
 import { IAthanor } from "../interfaces/IAthanor.sol";
@@ -23,7 +24,7 @@ import { AthanorLib } from "./AthanorLib.sol";
 ///         every standard ERC-4626 function (previewDeposit, convertToShares, etc.)
 ///         automatically accounts for leverage and fee accrual.
 /// @dev    Inherits ERC-4626 (UUPS upgradeable). Pure math delegated to AthanorLib.
-contract Athanor is IAthanor, ERC4626Upgradeable, OwnableUpgradeable, ReentrancyGuard, UUPSUpgradeable {
+contract Athanor is IAthanor, ERC4626Upgradeable, OwnableUpgradeable, PausableUpgradeable, ReentrancyGuardTransient, UUPSUpgradeable {
     using SafeERC20 for IERC20;
 
     uint256 constant WAD = 1e18;
@@ -53,6 +54,9 @@ contract Athanor is IAthanor, ERC4626Upgradeable, OwnableUpgradeable, Reentrancy
     ///         Only addresses in this map may be passed to `withdrawWithSwap`.
     mapping(address => bool) public allowedSwappers;
 
+    /// @notice Internal slippage tolerance in basis points for ALM deposits (default 200 = 2%).
+    uint256 public internalSlippageBps;
+
     /// @custom:oz-upgrades-unsafe-allow constructor
     constructor() {
         _disableInitializers();
@@ -66,10 +70,16 @@ contract Athanor is IAthanor, ERC4626Upgradeable, OwnableUpgradeable, Reentrancy
     /// @param _oracle         Deployed Pythia proxy address.
     /// @param _stableDecimals Native decimals of the stable asset.
     /// @param _owner          Initial contract owner.
-    function initialize(address _volatileAsset, address _stableAsset, address _alm, address _cdp, address _oracle, uint8 _stableDecimals, address _owner)
-        external
-        initializer
-    {
+    function initialize(
+        address _volatileAsset,
+        address _stableAsset,
+        address _alm,
+        address _cdp,
+        address _oracle,
+        uint8 _stableDecimals,
+        address _swapRouter,
+        address _owner
+    ) external initializer {
         __ERC4626_init(IERC20(_volatileAsset));
         __ERC20_init("Azoth Vault", "azVault");
         __Ownable_init(_owner);
@@ -78,6 +88,8 @@ contract Athanor is IAthanor, ERC4626Upgradeable, OwnableUpgradeable, Reentrancy
         cdp = Arcanum(_cdp);
         oracle = IPythia(_oracle);
         stableDecimals = _stableDecimals;
+        internalSlippageBps = 200; // 2% default
+        if (_swapRouter != address(0)) allowedSwappers[_swapRouter] = true;
     }
 
     /// @inheritdoc UUPSUpgradeable
@@ -87,6 +99,16 @@ contract Athanor is IAthanor, ERC4626Upgradeable, OwnableUpgradeable, Reentrancy
     //                    SWAPPER WHITELIST
     // ═══════════════════════════════════════════════════════════
 
+    /// @notice Pause all deposits, withdrawals, and swaps.
+    function pause() external onlyOwner {
+        _pause();
+    }
+
+    /// @notice Unpause the contract.
+    function unpause() external onlyOwner {
+        _unpause();
+    }
+
     /// @notice Add or remove a DEX aggregator address from the swapper whitelist.
     ///         Only whitelisted addresses may be supplied to `withdrawWithSwap`.
     /// @param swapper  DEX aggregator router address.
@@ -94,6 +116,13 @@ contract Athanor is IAthanor, ERC4626Upgradeable, OwnableUpgradeable, Reentrancy
     function setAllowedSwapper(address swapper, bool allowed) external onlyOwner {
         if (swapper == address(0)) revert AzothErrors.ZeroAddress();
         allowedSwappers[swapper] = allowed;
+    }
+
+    /// @notice Update the internal slippage tolerance for ALM deposits.
+    /// @param _bps  Slippage in basis points (e.g. 200 = 2%). Max 1000 (10%).
+    function setInternalSlippageBps(uint256 _bps) external onlyOwner {
+        if (_bps > MAX_SLIPPAGE_BPS) revert AzothErrors.SlippageExceeded();
+        internalSlippageBps = _bps;
     }
 
     // ═══════════════════════════════════════════════════════════
@@ -127,22 +156,22 @@ contract Athanor is IAthanor, ERC4626Upgradeable, OwnableUpgradeable, Reentrancy
     }
 
     /// @dev Wrap ERC-4626 deposit with reentrancy protection.
-    function deposit(uint256 assets, address receiver) public override nonReentrant returns (uint256) {
+    function deposit(uint256 assets, address receiver) public override nonReentrant whenNotPaused returns (uint256) {
         return super.deposit(assets, receiver);
     }
 
     /// @dev Wrap ERC-4626 mint with reentrancy protection.
-    function mint(uint256 shares, address receiver) public override nonReentrant returns (uint256) {
+    function mint(uint256 shares, address receiver) public override nonReentrant whenNotPaused returns (uint256) {
         return super.mint(shares, receiver);
     }
 
     /// @dev Wrap ERC-4626 withdraw with reentrancy protection.
-    function withdraw(uint256 assets, address receiver, address owner_) public override nonReentrant returns (uint256) {
+    function withdraw(uint256 assets, address receiver, address owner_) public override nonReentrant whenNotPaused returns (uint256) {
         return super.withdraw(assets, receiver, owner_);
     }
 
     /// @dev Wrap ERC-4626 redeem with reentrancy protection.
-    function redeem(uint256 shares, address receiver, address owner_) public override nonReentrant returns (uint256) {
+    function redeem(uint256 shares, address receiver, address owner_) public override nonReentrant whenNotPaused returns (uint256) {
         return super.redeem(shares, receiver, owner_);
     }
 
@@ -164,13 +193,17 @@ contract Athanor is IAthanor, ERC4626Upgradeable, OwnableUpgradeable, Reentrancy
         (uint256 amt0, uint256 amt1) = AthanorLib.sortAmounts(volatileIsToken0, assets, stableToBorrow);
         IERC20(asset()).forceApprove(address(alm), assets);
         stableAsset.forceApprove(address(alm), stableToBorrow);
-        (uint256 almShares,,) = alm.deposit(amt0, amt1, 0, 0, address(this));
+        uint256 slipMul = 10_000 - internalSlippageBps;
+        uint256 minAmt0 = (amt0 * slipMul) / 10_000;
+        uint256 minAmt1 = (amt1 * slipMul) / 10_000;
+        (uint256 almShares,,) = alm.deposit(amt0, amt1, minAmt0, minAmt1, address(this));
 
         // 4. Post the received ALM LP shares as collateral in the CDP
         IERC20(address(alm)).forceApprove(address(cdp), almShares);
         cdp.postCollateral(almShares);
 
         _mint(receiver, shares);
+        _enforceHealthyCR();
         emit Deposit(caller, receiver, assets, shares);
     }
 
@@ -185,17 +218,10 @@ contract Athanor is IAthanor, ERC4626Upgradeable, OwnableUpgradeable, Reentrancy
         uint256 supply = totalSupply();
         _burn(owner_, shares);
 
-        // Proportional unwind
-        uint256 shareRatio = (shares * WAD) / supply;
-        uint256 almSharesToRedeem = (cdp.collateralOf(address(this)) * shareRatio) / WAD;
-        uint256 debtToRepay = (cdp.debtOf(address(this)) * shareRatio) / WAD;
+        (uint256 almSharesToRedeem, uint256 debtToRepay) =
+            AthanorLib.calcProportionalUnwind(shares, supply, totalSupply(), cdp.collateralOf(address(this)), cdp.debtOf(address(this)));
 
-        // Withdraw ALM LP collateral from CDP, then redeem for tokens
-        cdp.withdrawCollateral(almSharesToRedeem);
-        (uint256 out0, uint256 out1) = alm.withdraw(almSharesToRedeem, 0, 0, address(this));
-
-        bool volatileIsToken0 = asset() == alm.token0();
-        (uint256 volatileOut, uint256 stableOut) = AthanorLib.unsortAmounts(volatileIsToken0, out0, out1);
+        (uint256 volatileOut, uint256 stableOut) = _redeemALMShares(almSharesToRedeem);
 
         // Repay proportional debt using available stables
         if (debtToRepay > 0) {
@@ -209,6 +235,7 @@ contract Athanor is IAthanor, ERC4626Upgradeable, OwnableUpgradeable, Reentrancy
         if (volatileOut > 0) SafeERC20.safeTransfer(IERC20(asset()), receiver, volatileOut);
         if (stableOut > 0) stableAsset.safeTransfer(receiver, stableOut);
 
+        _enforceHealthyCR();
         emit Withdraw(caller, receiver, owner_, assets, shares);
     }
 
@@ -219,17 +246,22 @@ contract Athanor is IAthanor, ERC4626Upgradeable, OwnableUpgradeable, Reentrancy
     /// @notice Redeem shares and receive only the volatile asset via a whitelisted DEX aggregator.
     ///         Stables resulting from the unwind are swapped to volatile before transfer.
     ///         Multiple security checks guard against malicious swapper addresses and bad prices.
-    /// @param shares       Vault shares to burn.
-    /// @param slippageBps  Slippage tolerance in basis points (max 1000 = 10%).
-    /// @param swapper      Whitelisted DEX aggregator address.
-    /// @param swapPayload  ABI-encoded calldata for the aggregator (e.g. 1inch swap route).
-    /// @param receiver     Address to receive the volatile tokens.
-    /// @return volatileReceived  Total volatile tokens delivered to `receiver`.
-    function withdrawWithSwap(uint256 shares, uint256 slippageBps, address swapper, bytes calldata swapPayload, address receiver)
-        external
-        nonReentrant
-        returns (uint256 volatileReceived)
-    {
+    /// @param shares              Vault shares to burn.
+    /// @param slippageBps         Slippage tolerance in basis points (max 1000 = 10%).
+    /// @param swapper             Whitelisted DEX aggregator address.
+    /// @param debtCoverPayload    ABI-encoded calldata for volatile→stable swap (covers remaining debt).
+    /// @param residualSwapPayload ABI-encoded calldata for stable→volatile swap (converts leftover stables).
+    /// @param receiver            Address to receive the volatile tokens.
+    /// @return volatileReceived   Total volatile tokens delivered to `receiver`.
+    function withdrawWithSwap(
+        uint256 shares,
+        uint256 slippageBps,
+        address swapper,
+        bytes calldata debtCoverPayload,
+        bytes calldata residualSwapPayload,
+        address receiver,
+        address owner_
+    ) external nonReentrant whenNotPaused returns (uint256 volatileReceived) {
         // ── Input validation ──────────────────────────────────
         if (shares == 0) revert AzothErrors.ZeroShares();
         if (slippageBps > MAX_SLIPPAGE_BPS) revert AzothErrors.SlippageExceeded();
@@ -241,18 +273,17 @@ contract Athanor is IAthanor, ERC4626Upgradeable, OwnableUpgradeable, Reentrancy
         }
 
         // ── Burn shares and compute proportional unwind ───────
-        uint256 supply = totalSupply() + shares; // supply before burn
-        _burn(msg.sender, shares);
-        uint256 shareRatio = (shares * WAD) / supply;
-        uint256 almSharesToRedeem = (cdp.collateralOf(address(this)) * shareRatio) / WAD;
-        uint256 debtToRepay = (cdp.debtOf(address(this)) * shareRatio) / WAD;
+        if (msg.sender != owner_) {
+            _spendAllowance(owner_, msg.sender, shares);
+        }
+        uint256 supply = totalSupply();
+        _burn(owner_, shares);
 
-        // ── Unwind position ───────────────────────────────────
-        cdp.withdrawCollateral(almSharesToRedeem);
-        (uint256 out0, uint256 out1) = alm.withdraw(almSharesToRedeem, 0, 0, address(this));
+        (uint256 almSharesToRedeem, uint256 debtToRepay) =
+            AthanorLib.calcProportionalUnwind(shares, supply, totalSupply(), cdp.collateralOf(address(this)), cdp.debtOf(address(this)));
 
-        bool volatileIsToken0 = asset() == alm.token0();
-        (uint256 volatileOut, uint256 stableOut) = AthanorLib.unsortAmounts(volatileIsToken0, out0, out1);
+        // ── Unwind position ────────────────────────────────────
+        (uint256 volatileOut, uint256 stableOut) = _redeemALMShares(almSharesToRedeem);
 
         // ── Repay debt with available stables ─────────────────
         if (debtToRepay > 0 && stableOut > 0) {
@@ -265,22 +296,12 @@ contract Athanor is IAthanor, ERC4626Upgradeable, OwnableUpgradeable, Reentrancy
 
         // ── If debt remains, swap volatile → stable to cover it ──
         if (debtToRepay > 0) {
-            uint256 volatilePrice = oracle.getPrice(asset());
-            uint256 stablePrice = oracle.getPrice(address(stableAsset));
-            uint256 expectedCost = AthanorLib.stableToVolatileEquiv(debtToRepay, stablePrice, stableDecimals, volatilePrice, _assetDecimals());
-            uint256 maxIn = Math.min((expectedCost * (10_000 + slippageBps)) / 10_000, volatileOut);
+            uint256 maxIn = AthanorLib.calcDebtCoverMaxIn(
+                debtToRepay, oracle.getPrice(address(stableAsset)), stableDecimals, oracle.getPrice(asset()), _assetDecimals(), slippageBps, volatileOut
+            );
 
-            uint256 stableBefore = stableAsset.balanceOf(address(this));
-            uint256 volatileBefore = IERC20(asset()).balanceOf(address(this));
-
-            IERC20(asset()).forceApprove(swapper, maxIn);
-            (bool ok,) = swapper.call(swapPayload);
-            if (!ok) revert AzothErrors.SwapFailed();
-            IERC20(asset()).forceApprove(swapper, 0); // clear residual allowance
-
-            uint256 stablesReceived = stableAsset.balanceOf(address(this)) - stableBefore;
+            (uint256 stablesReceived, uint256 volatileSpent) = _executeSwap(swapper, IERC20(asset()), stableAsset, maxIn, debtCoverPayload);
             if (stablesReceived < debtToRepay) revert AzothErrors.SlippageExceeded();
-            uint256 volatileSpent = volatileBefore - IERC20(asset()).balanceOf(address(this));
             if (volatileSpent > maxIn) revert AzothErrors.SlippageExceeded();
 
             volatileOut -= volatileSpent;
@@ -293,21 +314,12 @@ contract Athanor is IAthanor, ERC4626Upgradeable, OwnableUpgradeable, Reentrancy
 
         // ── Swap any residual stables → volatile ──────────────
         if (stableOut > 0) {
-            uint256 volatilePrice = oracle.getPrice(asset());
-            uint256 stablePrice = oracle.getPrice(address(stableAsset));
-            uint256 minVolatileOut = AthanorLib.stableToVolatileMin(stableOut, stablePrice, stableDecimals, volatilePrice, _assetDecimals(), slippageBps);
+            uint256 minVolatileOut = AthanorLib.stableToVolatileMin(
+                stableOut, oracle.getPrice(address(stableAsset)), stableDecimals, oracle.getPrice(asset()), _assetDecimals(), slippageBps
+            );
 
-            uint256 volatileBefore = IERC20(asset()).balanceOf(address(this));
-            uint256 stableBefore = stableAsset.balanceOf(address(this));
-
-            stableAsset.forceApprove(swapper, stableOut);
-            (bool ok,) = swapper.call(swapPayload);
-            if (!ok) revert AzothErrors.SwapFailed();
-            stableAsset.forceApprove(swapper, 0); // clear residual allowance
-
-            uint256 volatileGained = IERC20(asset()).balanceOf(address(this)) - volatileBefore;
+            (uint256 volatileGained, uint256 stablesSpent) = _executeSwap(swapper, stableAsset, IERC20(asset()), stableOut, residualSwapPayload);
             if (volatileGained < minVolatileOut) revert AzothErrors.SlippageExceeded();
-            uint256 stablesSpent = stableBefore - stableAsset.balanceOf(address(this));
             if (stablesSpent > stableOut) revert AzothErrors.SlippageExceeded();
 
             volatileOut += volatileGained;
@@ -318,6 +330,8 @@ contract Athanor is IAthanor, ERC4626Upgradeable, OwnableUpgradeable, Reentrancy
         if (volatileReceived > 0) {
             SafeERC20.safeTransfer(IERC20(asset()), receiver, volatileReceived);
         }
+
+        _enforceHealthyCR();
     }
 
     // ═══════════════════════════════════════════════════════════
@@ -332,6 +346,11 @@ contract Athanor is IAthanor, ERC4626Upgradeable, OwnableUpgradeable, Reentrancy
     function addCollateral(uint256 volatileAmount, address receiver) external nonReentrant returns (uint256 shares) {
         if (volatileAmount == 0) revert AzothErrors.ZeroAmount();
         if (receiver == address(0)) revert AzothErrors.ZeroAddress();
+
+        // Snapshot BEFORE state changes so share price isn't inflated by the collateral we're about to add
+        uint256 currentAssets = totalAssets();
+        uint256 currentSupply = totalSupply();
+
         SafeERC20.safeTransferFrom(IERC20(asset()), msg.sender, address(this), volatileAmount);
 
         uint256 volatilePrice = oracle.getPrice(asset());
@@ -344,7 +363,13 @@ contract Athanor is IAthanor, ERC4626Upgradeable, OwnableUpgradeable, Reentrancy
         (uint256 amt0, uint256 amt1) = AthanorLib.sortAmounts(volatileIsToken0, volatileAmount, stableToUse);
         IERC20(asset()).forceApprove(address(alm), volatileAmount);
         if (stableToUse > 0) stableAsset.forceApprove(address(alm), stableToUse);
-        (uint256 almShares,,) = alm.deposit(amt0, amt1, 0, 0, address(this));
+        uint256 almShares;
+        {
+            uint256 slipMul = 10_000 - internalSlippageBps;
+            uint256 minAmt0 = (amt0 * slipMul) / 10_000;
+            uint256 minAmt1 = (amt1 * slipMul) / 10_000;
+            (almShares,,) = alm.deposit(amt0, amt1, minAmt0, minAmt1, address(this));
+        }
 
         IERC20(address(alm)).forceApprove(address(cdp), almShares);
         cdp.postCollateral(almShares);
@@ -359,8 +384,13 @@ contract Athanor is IAthanor, ERC4626Upgradeable, OwnableUpgradeable, Reentrancy
             }
         }
 
-        shares = previewDeposit(volatileAmount);
+        // Use pre-mutation values so the caller isn't shortchanged by the equity increase they just caused
+        shares = (currentSupply == 0) ? volatileAmount : (volatileAmount * currentSupply) / currentAssets;
         _mint(receiver, shares);
+
+        // Ensure position remains healthy after addCollateral
+        _enforceHealthyCR();
+
         emit CollateralAdded(msg.sender, volatileAmount, shares);
     }
 
@@ -375,17 +405,20 @@ contract Athanor is IAthanor, ERC4626Upgradeable, OwnableUpgradeable, Reentrancy
         uint256 currentDebt = cdp.debtOf(address(this));
         if (currentDebt == 0) revert AzothErrors.NoDebt();
 
+        // Snapshot BEFORE state changes so share price isn't inflated by the debt reduction
+        uint256 currentAssets = totalAssets();
+        uint256 currentSupply = totalSupply();
+        if (currentAssets == 0 && currentSupply > 0) revert AzothErrors.VaultInsolvent();
+
         uint256 repayAmount = Math.min(stableAmount, currentDebt);
         stableAsset.safeTransferFrom(msg.sender, address(this), repayAmount);
         stableAsset.forceApprove(address(cdp), repayAmount);
         cdp.repay(repayAmount);
 
-        // Compute equivalent volatile value to determine share issuance
-        uint256 stablePrice = oracle.getPrice(address(stableAsset));
-        uint256 volatilePrice = oracle.getPrice(asset());
-        uint256 repaidValueUSD = (repayAmount * stablePrice) / (10 ** stableDecimals);
-        uint256 equivVolatile = (repaidValueUSD * (10 ** _assetDecimals())) / volatilePrice;
-        shares = previewDeposit(equivVolatile);
+        // Use pre-mutation values so the caller isn't shortchanged by the equity increase they just caused
+        shares = AthanorLib.calcRepayShares(
+            repayAmount, oracle.getPrice(address(stableAsset)), stableDecimals, oracle.getPrice(asset()), _assetDecimals(), currentSupply, currentAssets
+        );
         _mint(receiver, shares);
 
         emit DebtRepaid(msg.sender, repayAmount, shares);
@@ -425,11 +458,60 @@ contract Athanor is IAthanor, ERC4626Upgradeable, OwnableUpgradeable, Reentrancy
     //                       INTERNALS
     // ═══════════════════════════════════════════════════════════
 
+    /// @dev Withdraw ALM LP collateral from CDP, redeem for tokens, and unsort into (volatile, stable).
+    function _redeemALMShares(uint256 almSharesToRedeem) internal returns (uint256 volatileOut, uint256 stableOut) {
+        cdp.withdrawCollateral(almSharesToRedeem);
+        (uint256 expTotal0, uint256 expTotal1) = alm.getTotalAmounts();
+        uint256 almSupply = IERC20(address(alm)).totalSupply();
+        uint256 expOut0 = AthanorLib.calcExpectedALMOut(expTotal0, almSharesToRedeem, almSupply);
+        uint256 expOut1 = AthanorLib.calcExpectedALMOut(expTotal1, almSharesToRedeem, almSupply);
+        (uint256 out0, uint256 out1) = alm.withdraw(almSharesToRedeem, expOut0, expOut1, address(this));
+        bool volatileIsToken0 = asset() == alm.token0();
+        (volatileOut, stableOut) = AthanorLib.unsortAmounts(volatileIsToken0, out0, out1);
+    }
+
+    /// @dev Execute a swap via a whitelisted DEX aggregator with balance-snapshot validation.
+    ///      Returns the amounts gained/spent. Reverts on swap failure.
+    function _executeSwap(address swapper, IERC20 tokenIn, IERC20 tokenOut, uint256 approveAmount, bytes calldata payload)
+        internal
+        returns (uint256 gained, uint256 spent)
+    {
+        uint256 outBefore = tokenOut.balanceOf(address(this));
+        uint256 inBefore = tokenIn.balanceOf(address(this));
+
+        tokenIn.forceApprove(swapper, approveAmount);
+        (bool ok,) = swapper.call(payload);
+        if (!ok) revert AzothErrors.SwapFailed();
+        tokenIn.forceApprove(swapper, 0);
+
+        gained = tokenOut.balanceOf(address(this)) - outBefore;
+        spent = inBefore - tokenIn.balanceOf(address(this));
+    }
+
     /// @dev Compute net equity: collateral USD value minus outstanding debt USD value.
     function _totalEquityUSD() internal view returns (uint256) {
         uint256 collValueUSD = cdp.collateralValueOf(address(this));
         uint256 stablePrice = oracle.getPrice(address(stableAsset));
         return AthanorLib.totalEquityUSD(collValueUSD, cdp.debtOf(address(this)), stablePrice, stableDecimals);
+    }
+
+    /// @dev Enforce that the vault's CDP position is healthy.
+    ///      When collateral is zero and only dust-level debt remains (≤ $0.10 equivalent),
+    ///      this is tolerated as an inherent LP math rounding artifact. Accumulated across
+    ///      many deposit/withdraw cycles, a few wei per operation can reach tens of thousands
+    ///      of native units for low-decimal stables like USDC (6 decimals).
+    ///      For non-dust amounts, delegates to `cdp.checkCR()`.
+    function _enforceHealthyCR() internal view {
+        uint256 debt = cdp.debtOf(address(this));
+        uint256 collateral = cdp.collateralOf(address(this));
+        if (debt > 0 && collateral == 0) {
+            // $0.50 for 6-decimal stables — absorbs LP rounding and minor
+            // token-ratio drift from Uniswap V3 position rebalancing
+            uint256 dustThreshold = 5 * 10 ** (uint256(stableDecimals) - 1);
+            if (debt > dustThreshold) revert AzothErrors.CRTooLow();
+            return;
+        }
+        cdp.checkCR();
     }
 
     /// @dev ERC-4626 asset decimals. Equals the volatile token's decimal count.

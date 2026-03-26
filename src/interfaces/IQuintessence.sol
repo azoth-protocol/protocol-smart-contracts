@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: UNLICENSED
 pragma solidity 0.8.26;
 
 import { IAthanor } from "./IAthanor.sol";
@@ -31,9 +31,15 @@ interface IQuintessence {
 
     function redeem(uint256 poolId, uint256 shares, address receiver) external returns (uint256 assets);
     function withdraw(uint256 poolId, uint256 assets, address receiver) external returns (uint256 shares);
-    function withdrawWithSwap(uint256 poolId, uint256 shares, uint256 slippageBps, address swapper, bytes calldata swapPayload, address receiver)
-        external
-        returns (uint256 volatileReceived);
+    function withdrawWithSwap(
+        uint256 poolId,
+        uint256 shares,
+        uint256 slippageBps,
+        address swapper,
+        bytes calldata debtCoverPayload,
+        bytes calldata residualSwapPayload,
+        address receiver
+    ) external returns (uint256 volatileReceived);
 
     // ─── CR Management ───
 

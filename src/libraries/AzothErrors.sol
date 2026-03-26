@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: UNLICENSED
 pragma solidity 0.8.26;
 
 /// @title AzothErrors — Shared custom errors for the Azoth protocol.
@@ -45,4 +45,6 @@ library AzothErrors {
     error ExceedsDebt();
     error NoDebt();
     error ALMCallFailed();
+    error ExceedsBounds();
+    error VaultInsolvent();
 }

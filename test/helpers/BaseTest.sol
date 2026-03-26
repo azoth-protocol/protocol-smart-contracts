@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: UNLICENSED
 pragma solidity 0.8.26;
 
 import "forge-std/Test.sol";
@@ -48,7 +48,9 @@ abstract contract BaseTest is Test {
             address(
                 new ERC1967Proxy(
                     address(new Transmuter()),
-                    abi.encodeCall(Transmuter.initialize, (POOL, owner, keeper, 2230, 5300, 490, 100_000, 100_000, 3600, 500, 600, type(uint256).max))
+                    abi.encodeCall(
+                        Transmuter.initialize, (POOL, owner, keeper, 2230, 2230, 5300, 5300, 490, 490, 100_000, 100_000, 3600, 500, 600, type(uint256).max)
+                    )
                 )
             )
         );
@@ -60,7 +62,7 @@ abstract contract BaseTest is Test {
         vault = Athanor(
             address(
                 new ERC1967Proxy(
-                    address(new Athanor()), abi.encodeCall(Athanor.initialize, (WETH, USDC, address(alm), address(cdp), address(oracle), 6, owner))
+                    address(new Athanor()), abi.encodeCall(Athanor.initialize, (WETH, USDC, address(alm), address(cdp), address(oracle), 6, address(0), owner))
                 )
             )
         );

@@ -1,9 +1,10 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: UNLICENSED
 pragma solidity 0.8.26;
 
 import { OwnableUpgradeable } from "@openzeppelin/contracts-upgradeable/access/OwnableUpgradeable.sol";
+import { PausableUpgradeable } from "@openzeppelin/contracts-upgradeable/utils/PausableUpgradeable.sol";
 import { UUPSUpgradeable } from "@openzeppelin/contracts-upgradeable/proxy/utils/UUPSUpgradeable.sol";
-import { ReentrancyGuard } from "@openzeppelin/contracts/utils/ReentrancyGuard.sol";
+import { ReentrancyGuardTransient } from "@openzeppelin/contracts/utils/ReentrancyGuardTransient.sol";
 import { SafeERC20, IERC20 } from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
 import { IQuintessence } from "../interfaces/IQuintessence.sol";
 import { IAthanor } from "../interfaces/IAthanor.sol";
@@ -26,7 +27,7 @@ import { AzothErrors } from "../libraries/AzothErrors.sol";
 ///   repayDebt                       → approve router for stable token (e.g. USDC)
 ///   redeem / withdraw               → approve router for vault ERC-20 shares
 ///   withdrawWithSwap                → approve router for vault ERC-20 shares
-contract Quintessence is IQuintessence, OwnableUpgradeable, UUPSUpgradeable, ReentrancyGuard {
+contract Quintessence is IQuintessence, OwnableUpgradeable, PausableUpgradeable, UUPSUpgradeable, ReentrancyGuardTransient {
     using SafeERC20 for IERC20;
 
     // ─── State ────────────────────────────────────────────────
@@ -57,15 +58,36 @@ contract Quintessence is IQuintessence, OwnableUpgradeable, UUPSUpgradeable, Ree
     //                         ADMIN
     // ═══════════════════════════════════════════════════════════
 
+    /// @notice Pause all router operations.
+    function pause() external onlyOwner {
+        _pause();
+    }
+
+    /// @notice Unpause the router.
+    function unpause() external onlyOwner {
+        _unpause();
+    }
+
     /// @notice Register an existing, fully configured Athanor as a new pool.
     ///         The vault must already be deployed, initialized, and wired to its ALM and CDP.
     /// @param vault  Deployed Athanor proxy address.
     /// @return poolId  Assigned pool ID (0-based). Emits `PoolRegistered`.
     function registerPool(address vault) external onlyOwner returns (uint256 poolId) {
         if (vault == address(0)) revert AzothErrors.ZeroAddress();
+        // Verify vault is a valid Athanor by calling asset() — reverts if not
+        Athanor(vault).asset();
         poolId = poolCount++;
         _pools[poolId] = PoolInfo({ vault: vault, active: true });
         emit PoolRegistered(poolId, vault);
+    }
+
+    /// @notice Recover tokens accidentally stuck in the router.
+    /// @param token  ERC-20 token to sweep.
+    /// @param to     Recipient address.
+    function sweepToken(address token, address to) external onlyOwner {
+        if (to == address(0)) revert AzothErrors.ZeroAddress();
+        uint256 balance = IERC20(token).balanceOf(address(this));
+        if (balance > 0) IERC20(token).safeTransfer(to, balance);
     }
 
     /// @notice Deactivate a pool — prevents new deposits/mints while allowing existing holders to exit.
@@ -87,13 +109,14 @@ contract Quintessence is IQuintessence, OwnableUpgradeable, UUPSUpgradeable, Ree
     /// @param assets    Volatile token amount to deposit (native decimals).
     /// @param receiver  Address that receives the minted vault shares.
     /// @return shares   Vault shares minted.
-    function deposit(uint256 poolId, uint256 assets, address receiver) external nonReentrant returns (uint256 shares) {
+    function deposit(uint256 poolId, uint256 assets, address receiver) external nonReentrant whenNotPaused returns (uint256 shares) {
         PoolInfo memory pool = _requireActivePool(poolId);
         IERC20 volatile = IERC20(Athanor(pool.vault).asset());
 
         volatile.safeTransferFrom(msg.sender, address(this), assets);
         volatile.forceApprove(pool.vault, assets);
         shares = Athanor(pool.vault).deposit(assets, receiver);
+        volatile.forceApprove(pool.vault, 0);
     }
 
     /// @notice Mint an exact number of vault shares.
@@ -102,14 +125,20 @@ contract Quintessence is IQuintessence, OwnableUpgradeable, UUPSUpgradeable, Ree
     /// @param shares    Exact vault shares to mint.
     /// @param receiver  Address that receives the minted vault shares.
     /// @return assets   Volatile tokens pulled from the user.
-    function mint(uint256 poolId, uint256 shares, address receiver) external nonReentrant returns (uint256 assets) {
+    function mint(uint256 poolId, uint256 shares, address receiver) external nonReentrant whenNotPaused returns (uint256 assets) {
         PoolInfo memory pool = _requireActivePool(poolId);
         IERC20 volatile = IERC20(Athanor(pool.vault).asset());
 
         assets = Athanor(pool.vault).previewMint(shares);
         volatile.safeTransferFrom(msg.sender, address(this), assets);
         volatile.forceApprove(pool.vault, assets);
-        assets = Athanor(pool.vault).mint(shares, receiver);
+        uint256 actualAssets = Athanor(pool.vault).mint(shares, receiver);
+        volatile.forceApprove(pool.vault, 0);
+
+        // Sweep any dust back to the caller
+        uint256 dust = assets - actualAssets;
+        if (dust > 0) volatile.safeTransfer(msg.sender, dust);
+        assets = actualAssets;
     }
 
     // ═══════════════════════════════════════════════════════════
@@ -144,22 +173,26 @@ contract Quintessence is IQuintessence, OwnableUpgradeable, UUPSUpgradeable, Ree
     ///         Stables are swapped to volatile inside the vault before delivery.
     ///         User approves the router for `shares` of the vault ERC-20 token.
     ///         The swapper must be whitelisted on the target vault by the vault owner.
-    /// @param poolId       Target pool identifier.
-    /// @param shares       Vault shares to burn.
-    /// @param slippageBps  Slippage tolerance (max 1000 = 10%).
-    /// @param swapper      Whitelisted DEX aggregator address.
-    /// @param swapPayload  ABI-encoded swap calldata from the aggregator API.
-    /// @param receiver     Address to receive the volatile tokens.
-    /// @return volatileReceived  Total volatile tokens delivered.
-    function withdrawWithSwap(uint256 poolId, uint256 shares, uint256 slippageBps, address swapper, bytes calldata swapPayload, address receiver)
-        external
-        nonReentrant
-        returns (uint256 volatileReceived)
-    {
+    /// @param poolId              Target pool identifier.
+    /// @param shares              Vault shares to burn.
+    /// @param slippageBps         Slippage tolerance (max 1000 = 10%).
+    /// @param swapper             Whitelisted DEX aggregator address.
+    /// @param debtCoverPayload    ABI-encoded calldata for volatile→stable swap (covers remaining debt).
+    /// @param residualSwapPayload ABI-encoded calldata for stable→volatile swap (converts leftover stables).
+    /// @param receiver            Address to receive the volatile tokens.
+    /// @return volatileReceived   Total volatile tokens delivered.
+    function withdrawWithSwap(
+        uint256 poolId,
+        uint256 shares,
+        uint256 slippageBps,
+        address swapper,
+        bytes calldata debtCoverPayload,
+        bytes calldata residualSwapPayload,
+        address receiver
+    ) external nonReentrant returns (uint256 volatileReceived) {
         PoolInfo memory pool = _requirePool(poolId);
-        // Router takes share custody; vault then burns from router (msg.sender = router)
-        IERC20(pool.vault).safeTransferFrom(msg.sender, address(this), shares);
-        volatileReceived = Athanor(pool.vault).withdrawWithSwap(shares, slippageBps, swapper, swapPayload, receiver);
+        // Router uses _spendAllowance on behalf of the user; no share custody transfer needed
+        volatileReceived = Athanor(pool.vault).withdrawWithSwap(shares, slippageBps, swapper, debtCoverPayload, residualSwapPayload, receiver, msg.sender);
     }
 
     // ═══════════════════════════════════════════════════════════

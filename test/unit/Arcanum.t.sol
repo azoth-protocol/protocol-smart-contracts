@@ -1,13 +1,13 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: UNLICENSED
 pragma solidity 0.8.26;
 
 import "forge-std/Test.sol";
-import { Arcanum } from "../src/cdp/Arcanum.sol";
-import { Transmuter } from "../src/alm/Transmuter.sol";
-import { Pythia } from "../src/oracle/Pythia.sol";
+import { Arcanum } from "../../src/cdp/Arcanum.sol";
+import { Transmuter } from "../../src/alm/Transmuter.sol";
+import { Pythia } from "../../src/oracle/Pythia.sol";
 import { ERC1967Proxy } from "@openzeppelin/contracts/proxy/ERC1967/ERC1967Proxy.sol";
 import { IERC20 } from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
-import { AzothErrors } from "../src/libraries/AzothErrors.sol";
+import { AzothErrors } from "../../src/libraries/AzothErrors.sol";
 
 contract ArcanumTest is Test {
     Arcanum cdp;
@@ -40,7 +40,9 @@ contract ArcanumTest is Test {
             address(
                 new ERC1967Proxy(
                     address(almImpl),
-                    abi.encodeCall(Transmuter.initialize, (POOL, owner, owner, 2230, 5300, 490, 100_000, 100_000, 3600, 500, 600, type(uint256).max))
+                    abi.encodeCall(
+                        Transmuter.initialize, (POOL, owner, owner, 2230, 2230, 5300, 5300, 490, 490, 100_000, 100_000, 3600, 500, 600, type(uint256).max)
+                    )
                 )
             )
         );

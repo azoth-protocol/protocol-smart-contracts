@@ -1,7 +1,7 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: UNLICENSED
 pragma solidity 0.8.26;
 
-import "./helpers/BaseTest.sol";
+import "../helpers/BaseTest.sol";
 import { TickMath } from "@uniswap/v3-core/contracts/libraries/TickMath.sol";
 import { PositionKey } from "@uniswap/v3-periphery/contracts/libraries/PositionKey.sol";
 
@@ -167,13 +167,12 @@ contract RealWorldSimulationTest is BaseTest {
         emit log_named_decimal_uint("CDP USDC balance", cdpBalance, 6);
         emit log_named_decimal_uint("Expected base USDC (supply-borrow)", expectedBase, 6);
 
-        // CDP should have WETH fees > 0 (10% of protocol fees over 30 days)
-        assertGt(cdpWethFees, 0, "CDP should accumulate WETH fees");
+        // WETH fees now stay in ALM for compounding (M-4 fix). Only USDC fees go to CDP.
+        assertEq(cdpWethFees, 0, "WETH fees should stay in ALM, not sent to CDP");
 
         // Estimate annualized: fees_30d * 12 / total_supplied
-        uint256 wethFeesUSD = oracle.getValueUSD(WETH, cdpWethFees);
         uint256 usdcExcess = cdpBalance > expectedBase ? cdpBalance - expectedBase : 0;
-        uint256 totalFeesUSD = wethFeesUSD + oracle.getValueUSD(USDC, usdcExcess);
+        uint256 totalFeesUSD = oracle.getValueUSD(USDC, usdcExcess);
         uint256 annualizedUSD = totalFeesUSD * 12;
         uint256 suppliedUSD = oracle.getValueUSD(USDC, supplied);
         uint256 apyBps = suppliedUSD > 0 ? (annualizedUSD * 10000) / suppliedUSD : 0;

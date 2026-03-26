@@ -1,12 +1,12 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: UNLICENSED
 pragma solidity 0.8.26;
 
 import "forge-std/Test.sol";
-import { Transmuter } from "../src/alm/Transmuter.sol";
+import { Transmuter } from "../../src/alm/Transmuter.sol";
 import { ERC1967Proxy } from "@openzeppelin/contracts/proxy/ERC1967/ERC1967Proxy.sol";
 import { IERC20 } from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import { IUniswapV3Pool } from "@uniswap/v3-core/contracts/interfaces/IUniswapV3Pool.sol";
-import { AzothErrors } from "../src/libraries/AzothErrors.sol";
+import { AzothErrors } from "../../src/libraries/AzothErrors.sol";
 
 contract TransmuterTest is Test {
     Transmuter alm;
@@ -36,9 +36,12 @@ contract TransmuterTest is Test {
                     POOL,
                     owner,
                     keeper,
-                    2230, // baseThreshold: ~±25% in ticks
-                    5300, // wideThreshold: ~±70% in ticks
-                    490, // limitThreshold: ~5% width
+                    2230, // baseLowerThreshold
+                    2230, // baseUpperThreshold
+                    5300, // wideLowerThreshold
+                    5300, // wideUpperThreshold
+                    490, // limitLowerThreshold
+                    490, // limitUpperThreshold
                     100_000, // wideRangeWeight: 10% of 1e6
                     100_000, // cdpFeeShare: 10% of 1e6
                     3600, // period: 1 hour

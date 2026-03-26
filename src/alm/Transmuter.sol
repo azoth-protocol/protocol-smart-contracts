@@ -1,9 +1,10 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: UNLICENSED
 pragma solidity 0.8.26;
 
 import { ERC20Upgradeable } from "@openzeppelin/contracts-upgradeable/token/ERC20/ERC20Upgradeable.sol";
+import { PausableUpgradeable } from "@openzeppelin/contracts-upgradeable/utils/PausableUpgradeable.sol";
 import { UUPSUpgradeable } from "@openzeppelin/contracts-upgradeable/proxy/utils/UUPSUpgradeable.sol";
-import { ReentrancyGuard } from "@openzeppelin/contracts/utils/ReentrancyGuard.sol";
+import { ReentrancyGuardTransient } from "@openzeppelin/contracts/utils/ReentrancyGuardTransient.sol";
 import { Math } from "@openzeppelin/contracts/utils/math/Math.sol";
 import { SafeERC20, IERC20 } from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
 import { IUniswapV3Pool } from "@uniswap/v3-core/contracts/interfaces/IUniswapV3Pool.sol";
@@ -11,6 +12,7 @@ import { IUniswapV3MintCallback } from "@uniswap/v3-core/contracts/interfaces/ca
 import { TickMath } from "@uniswap/v3-core/contracts/libraries/TickMath.sol";
 import { PositionKey } from "@uniswap/v3-periphery/contracts/libraries/PositionKey.sol";
 import { ITransmuter } from "../interfaces/ITransmuter.sol";
+import { IArcanum } from "../interfaces/IArcanum.sol";
 import { AzothErrors } from "../libraries/AzothErrors.sol";
 import { TransmuterLib } from "./TransmuterLib.sol";
 
@@ -23,7 +25,7 @@ import { TransmuterLib } from "./TransmuterLib.sol";
 /// @dev    ERC-20 LP token (not ERC-4626 — deposits are two-sided).
 ///         Uses EIP-7201 namespaced storage for upgrade safety.
 ///         Pure math is delegated to TransmuterLib.
-contract Transmuter is ITransmuter, ERC20Upgradeable, ReentrancyGuard, UUPSUpgradeable, IUniswapV3MintCallback {
+contract Transmuter is ITransmuter, ERC20Upgradeable, PausableUpgradeable, ReentrancyGuardTransient, UUPSUpgradeable, IUniswapV3MintCallback {
     using SafeERC20 for IERC20;
 
     uint24 constant HUNDRED_PERCENT = 1e6;
@@ -31,7 +33,7 @@ contract Transmuter is ITransmuter, ERC20Upgradeable, ReentrancyGuard, UUPSUpgra
 
     // ─── EIP-7201 namespaced storage ─────────────────────────────────────────
     // keccak256(abi.encode(uint256(keccak256("azoth.alm.storage")) - 1)) & ~bytes32(uint256(0xff))
-    bytes32 private constant STORAGE_SLOT = 0x9e5b6b0db2c3e9f53a99e8f6efa1e7abca5e2d1c3b4a5f6e7d8c9b0a1f2e3d00;
+    bytes32 private constant STORAGE_SLOT = 0x62981834421c3a3dfe6a0281dda71f31d8bc971d2cb592ed9740084d9d675700;
 
     /// @dev Returns a pointer to the EIP-7201 namespaced storage struct.
     function _getStorage() internal pure returns (ALMStorage storage s) {
@@ -47,25 +49,31 @@ contract Transmuter is ITransmuter, ERC20Upgradeable, ReentrancyGuard, UUPSUpgra
     }
 
     /// @notice Initialize the ALM.
-    /// @param _pool            Uniswap V3 pool (e.g. WETH/USDC 0.05%).
-    /// @param _owner           Contract owner; can update config and upgrade.
-    /// @param _keeper          Keeper address allowed to trigger rebalances.
-    /// @param _baseThreshold   Half-width (in ticks) of the base position.
-    /// @param _wideThreshold   Half-width (in ticks) of the wide position.
-    /// @param _limitThreshold  Width of the single-sided limit order.
-    /// @param _wideRangeWeight Fraction of liquidity allocated to the wide range (out of 1e6).
-    /// @param _cdpFeeShare     Fraction of fees forwarded to CDP suppliers (out of 1e6, e.g. 100_000 = 10%).
-    /// @param _period          Minimum seconds between passive rebalances.
-    /// @param _maxTwapDeviation Maximum tick deviation from TWAP before rebalance reverts.
-    /// @param _twapDuration    TWAP lookback in seconds.
-    /// @param _maxTotalSupply  Hard cap on LP token supply (use type(uint256).max for no cap).
+    /// @param _pool               Uniswap V3 pool (e.g. WETH/USDC 0.05%).
+    /// @param _owner              Contract owner; can update config and upgrade.
+    /// @param _keeper             Keeper address allowed to trigger rebalances.
+    /// @param _baseLowerThreshold Downside width (in ticks) of the base position.
+    /// @param _baseUpperThreshold Upside width (in ticks) of the base position.
+    /// @param _wideLowerThreshold Downside width (in ticks) of the wide position.
+    /// @param _wideUpperThreshold Upside width (in ticks) of the wide position.
+    /// @param _limitLowerThreshold Downside width (in ticks) of the limit order (bid).
+    /// @param _limitUpperThreshold Upside width (in ticks) of the limit order (ask).
+    /// @param _wideRangeWeight    Fraction of liquidity allocated to the wide range (out of 1e6).
+    /// @param _cdpFeeShare        Fraction of fees forwarded to CDP suppliers (out of 1e6, e.g. 100_000 = 10%).
+    /// @param _period             Minimum seconds between passive rebalances.
+    /// @param _maxTwapDeviation   Maximum tick deviation from TWAP before rebalance reverts.
+    /// @param _twapDuration       TWAP lookback in seconds.
+    /// @param _maxTotalSupply     Hard cap on LP token supply (use type(uint256).max for no cap).
     function initialize(
         address _pool,
         address _owner,
         address _keeper,
-        int24 _baseThreshold,
-        int24 _wideThreshold,
-        int24 _limitThreshold,
+        int24 _baseLowerThreshold,
+        int24 _baseUpperThreshold,
+        int24 _wideLowerThreshold,
+        int24 _wideUpperThreshold,
+        int24 _limitLowerThreshold,
+        int24 _limitUpperThreshold,
         uint24 _wideRangeWeight,
         uint24 _cdpFeeShare,
         uint32 _period,
@@ -83,9 +91,12 @@ contract Transmuter is ITransmuter, ERC20Upgradeable, ReentrancyGuard, UUPSUpgra
         $.maxTick = (TickMath.MAX_TICK / $.tickSpacing) * $.tickSpacing;
         $.owner = _owner;
         $.keeper = _keeper;
-        $.baseThreshold = _baseThreshold;
-        $.wideThreshold = _wideThreshold;
-        $.limitThreshold = _limitThreshold;
+        $.baseLowerThreshold = _baseLowerThreshold;
+        $.baseUpperThreshold = _baseUpperThreshold;
+        $.wideLowerThreshold = _wideLowerThreshold;
+        $.wideUpperThreshold = _wideUpperThreshold;
+        $.limitLowerThreshold = _limitLowerThreshold;
+        $.limitUpperThreshold = _limitUpperThreshold;
         $.wideRangeWeight = _wideRangeWeight;
         $.cdpFeeShare = _cdpFeeShare;
         $.period = _period;
@@ -134,9 +145,12 @@ contract Transmuter is ITransmuter, ERC20Upgradeable, ReentrancyGuard, UUPSUpgra
         external
         override
         nonReentrant
+        onlyVault
+        whenNotPaused
         returns (uint256 shares, uint256 amount0, uint256 amount1)
     {
         ALMStorage storage $ = _getStorage();
+        _checkTwap($);
         if (to == address(0) || to == address(this)) revert AzothErrors.InvalidRecipient();
         if (amount0Desired == 0 && amount1Desired == 0) revert AzothErrors.ZeroDeposit();
 
@@ -182,9 +196,12 @@ contract Transmuter is ITransmuter, ERC20Upgradeable, ReentrancyGuard, UUPSUpgra
         external
         override
         nonReentrant
+        onlyVault
+        whenNotPaused
         returns (uint256 amount0, uint256 amount1)
     {
         ALMStorage storage $ = _getStorage();
+        _checkTwap($);
         if (shares == 0) revert AzothErrors.ZeroShares();
         if (to == address(0) || to == address(this)) revert AzothErrors.InvalidRecipient();
 
@@ -219,20 +236,21 @@ contract Transmuter is ITransmuter, ERC20Upgradeable, ReentrancyGuard, UUPSUpgra
     /// @notice Passive rebalance: pull all liquidity → distribute fees → redeploy.
     ///         90% of collected fees are compounded back into liquidity; 10% go to CDP suppliers.
     ///         Enforces a minimum time between calls via `$.period`.
-    function rebalance() external override nonReentrant onlyKeeper {
+    function rebalance() external override nonReentrant onlyKeeper whenNotPaused {
         ALMStorage storage $ = _getStorage();
-        if (block.timestamp < $.lastTimestamp + $.period) revert AzothErrors.RebalanceTooSoon();
+        if (block.timestamp < $.lastRebalanceTimestamp + $.period) revert AzothErrors.RebalanceTooSoon();
         _checkTwap($);
         _withdrawAllLiquidity($);
         (, int24 tick,,,,,) = $.pool.slot0();
         _placePositions($, tick);
+        $.lastRebalanceTimestamp = uint40(block.timestamp);
         emit Rebalance(tick, getBalance0(), getBalance1(), totalSupply());
     }
 
     /// @notice Active rebalance with an external DEX swap to restore token balance.
     ///         Use when price has drifted far enough that the base range is mostly single-sided.
     /// @param swapParams  Parameters for the external swap (token direction, amount, swapper, calldata).
-    function activeRebalance(ExternalRebalanceParams memory swapParams) external override nonReentrant onlyKeeper {
+    function activeRebalance(ExternalRebalanceParams memory swapParams) external override nonReentrant onlyKeeper whenNotPaused {
         ALMStorage storage $ = _getStorage();
         if (swapParams.swapper == address(0)) revert AzothErrors.ZeroSwapper();
         _checkTwap($);
@@ -253,6 +271,7 @@ contract Transmuter is ITransmuter, ERC20Upgradeable, ReentrancyGuard, UUPSUpgra
         _withdrawAllLiquidity($);
         (, tick,,,,,) = $.pool.slot0();
         _placePositions($, tick);
+        $.lastRebalanceTimestamp = uint40(block.timestamp);
 
         emit Rebalance(tick, getBalance0(), getBalance1(), totalSupply());
     }
@@ -280,6 +299,30 @@ contract Transmuter is ITransmuter, ERC20Upgradeable, ReentrancyGuard, UUPSUpgra
     ///         Each element is `[tickLower, tickUpper]`.
     function getPositions() public view override returns (int24[2][3] memory) {
         return _getPositions(_getStorage());
+    }
+
+    /// @notice Returns the full ALM configuration for off-chain reads.
+    function getConfig() external view override returns (ALMConfig memory config) {
+        ALMStorage storage $ = _getStorage();
+        config = ALMConfig({
+            wideLowerThreshold: $.wideLowerThreshold,
+            wideUpperThreshold: $.wideUpperThreshold,
+            baseLowerThreshold: $.baseLowerThreshold,
+            baseUpperThreshold: $.baseUpperThreshold,
+            limitLowerThreshold: $.limitLowerThreshold,
+            limitUpperThreshold: $.limitUpperThreshold,
+            wideRangeWeight: $.wideRangeWeight,
+            cdpFeeShare: $.cdpFeeShare,
+            period: $.period,
+            maxTwapDeviation: $.maxTwapDeviation,
+            twapDuration: $.twapDuration,
+            maxTotalSupply: $.maxTotalSupply,
+            keeper: $.keeper,
+            vault: $.vault,
+            cdp: $.cdp,
+            lastTick: $.lastTick,
+            lastRebalanceTimestamp: $.lastRebalanceTimestamp
+        });
     }
 
     /// @notice The underlying Uniswap V3 pool.
@@ -332,12 +375,51 @@ contract Transmuter is ITransmuter, ERC20Upgradeable, ReentrancyGuard, UUPSUpgra
         _getStorage().keeper = _keeper;
     }
 
+    /// @notice Transfer ownership to a new address (two-step: propose then accept).
+    /// @param newOwner  Address that will become the pending owner.
+    function transferOwnership(address newOwner) external {
+        if (msg.sender != _getStorage().owner) revert AzothErrors.NotOwner();
+        if (newOwner == address(0)) revert AzothErrors.ZeroAddress();
+        _getStorage().pendingOwner = newOwner;
+    }
+
+    /// @notice Accept ownership after being proposed via `transferOwnership`.
+    function acceptOwnership() external {
+        ALMStorage storage $ = _getStorage();
+        if (msg.sender != $.pendingOwner) revert AzothErrors.NotAuthorized();
+        address previousOwner = $.owner;
+        $.owner = msg.sender;
+        $.pendingOwner = address(0);
+        emit OwnershipTransferred(previousOwner, msg.sender);
+    }
+
     /// @notice Update the fraction of fees forwarded to CDP suppliers (out of 1e6).
     /// @param _cdpFeeShare  New fee share (e.g. 100_000 = 10%). Must be ≤ 1e6.
     function setCdpFeeShare(uint24 _cdpFeeShare) external {
         if (msg.sender != _getStorage().owner) revert AzothErrors.NotOwner();
         if (_cdpFeeShare > HUNDRED_PERCENT) revert AzothErrors.FeeShareTooHigh();
         _getStorage().cdpFeeShare = _cdpFeeShare;
+    }
+
+    /// @notice Pause all deposits, withdrawals, and rebalances.
+    function pause() external {
+        if (msg.sender != _getStorage().owner) revert AzothErrors.NotOwner();
+        _pause();
+    }
+
+    /// @notice Unpause the contract.
+    function unpause() external {
+        if (msg.sender != _getStorage().owner) revert AzothErrors.NotOwner();
+        _unpause();
+    }
+
+    /// @notice Add or remove a DEX aggregator address from the swapper whitelist.
+    /// @param swapper  DEX aggregator router address.
+    /// @param allowed  True to whitelist, false to remove.
+    function setAllowedSwapper(address swapper, bool allowed) external {
+        if (msg.sender != _getStorage().owner) revert AzothErrors.NotOwner();
+        if (swapper == address(0)) revert AzothErrors.ZeroAddress();
+        _getStorage().allowedSwappers[swapper] = allowed;
     }
 
     // ═══════════════════════════════════════════════════════════
@@ -395,16 +477,18 @@ contract Transmuter is ITransmuter, ERC20Upgradeable, ReentrancyGuard, UUPSUpgra
 
         (uint128 collect0, uint128 collect1) = $.pool.collect(address(this), tickLower, tickUpper, type(uint128).max, type(uint128).max);
 
-        fees0 = uint128(collect0) - uint128(burned0);
-        fees1 = uint128(collect1) - uint128(burned1);
+        fees0 = collect0 > uint128(burned0) ? uint128(collect0 - burned0) : 0;
+        fees1 = collect1 > uint128(burned1) ? uint128(collect1 - burned1) : 0;
 
-        // Forward CDP fee share immediately on collection
-        if ((fees0 > 0 || fees1 > 0) && $.cdp != address(0)) {
-            uint128 cdpFees0 = (fees0 * $.cdpFeeShare) / HUNDRED_PERCENT;
+        // Forward CDP fee share (stables only) and notify the accumulator.
+        // Token0 (WETH) fees stay in the ALM for compounding — Arcanum has no WETH accounting.
+        if (fees1 > 0 && $.cdp != address(0)) {
             uint128 cdpFees1 = (fees1 * $.cdpFeeShare) / HUNDRED_PERCENT;
-            if (cdpFees0 > 0) $.token0.safeTransfer($.cdp, cdpFees0);
-            if (cdpFees1 > 0) $.token1.safeTransfer($.cdp, cdpFees1);
-            emit FeesDistributed(cdpFees0, cdpFees1, fees0 - cdpFees0, fees1 - cdpFees1);
+            if (cdpFees1 > 0) {
+                $.token1.safeTransfer($.cdp, cdpFees1);
+                IArcanum($.cdp).notifyFees(cdpFees1);
+            }
+            emit FeesDistributed(0, cdpFees1, fees0, fees1 - cdpFees1);
         }
     }
 
@@ -429,10 +513,10 @@ contract Transmuter is ITransmuter, ERC20Upgradeable, ReentrancyGuard, UUPSUpgra
         int24 tickCeil = tickFloor + _tickSpacing;
         int24 _maxTick = $.maxTick;
 
-        $.wideLower = TransmuterLib.boundTick(tickFloor - $.wideThreshold, _maxTick);
-        $.wideUpper = TransmuterLib.boundTick(tickCeil + $.wideThreshold, _maxTick);
-        $.baseLower = TransmuterLib.boundTick(tickFloor - $.baseThreshold, _maxTick);
-        $.baseUpper = TransmuterLib.boundTick(tickCeil + $.baseThreshold, _maxTick);
+        $.wideLower = TransmuterLib.boundTick(tickFloor - $.wideLowerThreshold, _maxTick);
+        $.wideUpper = TransmuterLib.boundTick(tickCeil + $.wideUpperThreshold, _maxTick);
+        $.baseLower = TransmuterLib.boundTick(tickFloor - $.baseLowerThreshold, _maxTick);
+        $.baseUpper = TransmuterLib.boundTick(tickCeil + $.baseUpperThreshold, _maxTick);
 
         uint256 balance0 = getBalance0();
         uint256 balance1 = getBalance1();
@@ -455,10 +539,10 @@ contract Transmuter is ITransmuter, ERC20Upgradeable, ReentrancyGuard, UUPSUpgra
         }
 
         // 3. Limit order — single-sided; placed on whichever side has more leftover
-        int24 bidLower = tickFloor - $.limitThreshold;
+        int24 bidLower = tickFloor - $.limitLowerThreshold;
         int24 bidUpper = tickFloor;
         int24 askLower = tickCeil;
-        int24 askUpper = tickCeil + $.limitThreshold;
+        int24 askUpper = tickCeil + $.limitUpperThreshold;
 
         uint128 bidLiq = TransmuterLib.liquidityForAmounts(bidLower, bidUpper, balance0, balance1, sqrtRatioX96);
         uint128 askLiq = TransmuterLib.liquidityForAmounts(askLower, askUpper, balance0, balance1, sqrtRatioX96);
@@ -494,13 +578,17 @@ contract Transmuter is ITransmuter, ERC20Upgradeable, ReentrancyGuard, UUPSUpgra
     /// @dev Execute the external swap for active rebalance, with slippage protection.
     function _swapImbalance(ALMStorage storage $, ExternalRebalanceParams memory params) internal {
         if (params.sentAmount == 0) revert AzothErrors.ZeroAmount();
+        if (!$.allowedSwappers[params.swapper]) revert AzothErrors.NotAuthorized();
+        if (params.swapper == address(this) || params.swapper == $.cdp || params.swapper == $.vault) {
+            revert AzothErrors.NotAuthorized();
+        }
 
         IERC20 tokenIn = params.isZeroForOne ? $.token0 : $.token1;
         IERC20 tokenOut = params.isZeroForOne ? $.token1 : $.token0;
 
         uint256 outBefore = tokenOut.balanceOf(address(this));
 
-        tokenIn.safeIncreaseAllowance(params.swapper, params.sentAmount);
+        tokenIn.forceApprove(params.swapper, params.sentAmount);
         (bool success,) = params.swapper.call(params.payload);
         if (!success) revert AzothErrors.SwapFailed();
 

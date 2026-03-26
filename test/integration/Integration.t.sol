@@ -1,14 +1,14 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: UNLICENSED
 pragma solidity 0.8.26;
 
 import "forge-std/Test.sol";
-import { Athanor } from "../src/vault/Athanor.sol";
-import { Transmuter } from "../src/alm/Transmuter.sol";
-import { Arcanum } from "../src/cdp/Arcanum.sol";
-import { Pythia } from "../src/oracle/Pythia.sol";
+import { Athanor } from "../../src/vault/Athanor.sol";
+import { Transmuter } from "../../src/alm/Transmuter.sol";
+import { Arcanum } from "../../src/cdp/Arcanum.sol";
+import { Pythia } from "../../src/oracle/Pythia.sol";
 import { ERC1967Proxy } from "@openzeppelin/contracts/proxy/ERC1967/ERC1967Proxy.sol";
 import { IERC20 } from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
-import { IAthanor } from "../src/interfaces/IAthanor.sol";
+import { IAthanor } from "../../src/interfaces/IAthanor.sol";
 
 /// @title Full Integration Test
 /// @notice Tests the complete lifecycle: seed CDP → deposit → rebalance → fees → CR management → withdraw
@@ -49,7 +49,10 @@ contract IntegrationTest is Test {
                             owner,
                             keeper,
                             2230,
+                            2230,
                             5300,
+                            5300,
+                            490,
                             490,
                             100_000, // 10% wide
                             100_000, // 10% CDP fee share
@@ -70,7 +73,7 @@ contract IntegrationTest is Test {
         vault = Athanor(
             address(
                 new ERC1967Proxy(
-                    address(new Athanor()), abi.encodeCall(Athanor.initialize, (WETH, USDC, address(alm), address(cdp), address(oracle), 6, owner))
+                    address(new Athanor()), abi.encodeCall(Athanor.initialize, (WETH, USDC, address(alm), address(cdp), address(oracle), 6, address(0), owner))
                 )
             )
         );

@@ -1,7 +1,7 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: UNLICENSED
 pragma solidity 0.8.26;
 
-import "./helpers/BaseTest.sol";
+import "../helpers/BaseTest.sol";
 import { TickMath } from "@uniswap/v3-core/contracts/libraries/TickMath.sol";
 
 /// @title ALM Exhaustive Tests
@@ -76,13 +76,12 @@ contract ALMExhaustiveTest is BaseTest {
         uint256 priceBeforeDeposit2 = _almSharePriceUSD();
 
         // Second depositor comes in AFTER fees were generated
-        deal(WETH, alice, 2e18);
-        deal(USDC, alice, 4000e6);
-        vm.startPrank(alice);
+        // Route through vault (this contract) since ALM is now onlyVault
+        deal(WETH, address(this), 2e18);
+        deal(USDC, address(this), 4000e6);
         IERC20(WETH).approve(address(alm), 2e18);
         IERC20(USDC).approve(address(alm), 4000e6);
         (uint256 shares2,,) = alm.deposit(2e18, 4000e6, 0, 0, alice);
-        vm.stopPrank();
 
         uint256 priceAfterDeposit2 = _almSharePriceUSD();
 
@@ -181,13 +180,12 @@ contract ALMExhaustiveTest is BaseTest {
         IERC20(USDC).approve(address(alm), 2000e6);
         (uint256 shares1,,) = alm.deposit(1e18, 2000e6, 0, 0, address(this));
 
-        deal(WETH, alice, 2e18);
-        deal(USDC, alice, 4000e6);
-        vm.startPrank(alice);
+        // Route through vault (this contract) since ALM is now onlyVault
+        deal(WETH, address(this), 2e18);
+        deal(USDC, address(this), 4000e6);
         IERC20(WETH).approve(address(alm), 2e18);
         IERC20(USDC).approve(address(alm), 4000e6);
         (uint256 shares2,,) = alm.deposit(2e18, 4000e6, 0, 0, alice);
-        vm.stopPrank();
 
         _rebalance();
         _generateFees(50e18);
@@ -196,8 +194,9 @@ contract ALMExhaustiveTest is BaseTest {
         // Withdraw depositor1
         (uint256 out0_1, uint256 out1_1) = alm.withdraw(shares1, 0, 0, address(this));
 
-        // Withdraw depositor2
+        // Withdraw depositor2 — transfer shares to vault first since ALM is onlyVault
         vm.prank(alice);
+        alm.transfer(address(this), shares2);
         (uint256 out0_2, uint256 out1_2) = alm.withdraw(shares2, 0, 0, alice);
 
         uint256 value1 = oracle.getValueUSD(WETH, out0_1) + oracle.getValueUSD(USDC, out1_1);
@@ -230,14 +229,12 @@ contract ALMExhaustiveTest is BaseTest {
         // ALM should have only dead shares
         assertLe(alm.totalSupply(), 1000);
 
-        // Second deposit should still work
-        deal(WETH, alice, 1e18);
-        deal(USDC, alice, 2000e6);
-        vm.startPrank(alice);
+        // Second deposit should still work — route through vault (this contract)
+        deal(WETH, address(this), 1e18);
+        deal(USDC, address(this), 2000e6);
         IERC20(WETH).approve(address(alm), 1e18);
         IERC20(USDC).approve(address(alm), 2000e6);
         (uint256 shares2,,) = alm.deposit(1e18, 2000e6, 0, 0, alice);
-        vm.stopPrank();
 
         assertGt(shares2, 0, "Should be able to deposit after full withdrawal");
     }

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: UNLICENSED
 pragma solidity 0.8.26;
 
 interface IArcanum {
@@ -18,8 +18,14 @@ interface IArcanum {
     function postCollateral(uint256 almShares) external;
     function withdrawCollateral(uint256 almShares) external;
 
+    // Fee distribution
+    function notifyFees(uint256 amount) external;
+
     // Liquidation
     function liquidate(address borrower, uint256 debtToRepay) external;
+
+    // CR verification
+    function checkCR() external view;
 
     // Views
     function debtOf(address borrower) external view returns (uint256);
