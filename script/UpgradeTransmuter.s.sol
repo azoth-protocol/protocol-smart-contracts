@@ -27,9 +27,7 @@ contract UpgradeTransmuter is Script {
         console.log("New Transmuter impl:", address(newImpl));
 
         // Upgrade + set thresholds in one atomic txn
-        bytes memory reinitData = abi.encodeCall(
-            Transmuter.reinitializeV2, (BASE_LOWER, BASE_UPPER, WIDE_LOWER, WIDE_UPPER, LIMIT_LOWER, LIMIT_UPPER)
-        );
+        bytes memory reinitData = abi.encodeCall(Transmuter.reinitializeV2, (BASE_LOWER, BASE_UPPER, WIDE_LOWER, WIDE_UPPER, LIMIT_LOWER, LIMIT_UPPER));
         UUPSUpgradeable(TRANSMUTER_PROXY).upgradeToAndCall(address(newImpl), reinitData);
 
         console.log("Transmuter upgraded with asymmetric thresholds");

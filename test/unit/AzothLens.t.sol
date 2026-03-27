@@ -278,4 +278,98 @@ contract AzothLensTest is BaseTest {
         assertTrue(alicePos.equityUSD > bobPos.equityUSD);
         assertTrue(alicePos.proportionalDebt > bobPos.proportionalDebt);
     }
+
+    // ═══════════════════════════════════════════════════════════
+    //              FEE TRACKING (CLAIMED + UNCLAIMED)
+    // ═══════════════════════════════════════════════════════════
+
+    function test_fees_zeroBeforeActivity() public {
+        _depositAsUser(alice, 1e18);
+
+        AzothLens.PoolOverview memory o = lens.getPoolOverview(poolId);
+        assertEq(o.claimedFees0, 0);
+        assertEq(o.claimedFees1, 0);
+        // Unclaimed may be zero or very small (deposit itself doesn't generate fees)
+    }
+
+    function test_unclaimedFees_accumulateAfterSwaps() public {
+        _depositAsUser(alice, 10e18);
+
+        // Generate trading volume — fees accrue in the pool but are unclaimed
+        _generateFees(50e18);
+
+        AzothLens.PoolOverview memory o = lens.getPoolOverview(poolId);
+
+        // Claimed should still be zero (no rebalance has collected fees yet)
+        assertEq(o.claimedFees0, 0);
+        assertEq(o.claimedFees1, 0);
+
+        // Unclaimed should be non-zero from swap fees
+        assertTrue(o.unclaimedFees0 > 0 || o.unclaimedFees1 > 0, "unclaimed fees should be > 0 after swaps");
+    }
+
+    function test_claimedFees_increaseAfterRebalance() public {
+        _depositAsUser(alice, 10e18);
+        _generateFees(50e18);
+
+        // Snapshot unclaimed before rebalance
+        AzothLens.PoolOverview memory before = lens.getPoolOverview(poolId);
+        uint256 unclaimedBefore0 = before.unclaimedFees0;
+        uint256 unclaimedBefore1 = before.unclaimedFees1;
+        assertTrue(unclaimedBefore0 > 0 || unclaimedBefore1 > 0, "precondition: unclaimed > 0");
+
+        // Rebalance collects fees
+        _rebalance();
+
+        AzothLens.PoolOverview memory after_ = lens.getPoolOverview(poolId);
+
+        // Claimed fees should now be non-zero
+        assertTrue(after_.claimedFees0 > 0 || after_.claimedFees1 > 0, "claimed fees should be > 0 after rebalance");
+
+        // Claimed should match what Transmuter reports directly
+        assertEq(after_.claimedFees0, alm.totalFeesCollected0());
+        assertEq(after_.claimedFees1, alm.totalFeesCollected1());
+    }
+
+    function test_fees_multipleRebalances_accumulate() public {
+        _depositAsUser(alice, 10e18);
+
+        // Round 1: generate fees + rebalance
+        _generateFees(30e18);
+        _rebalance();
+
+        AzothLens.PoolOverview memory after1 = lens.getPoolOverview(poolId);
+        uint256 claimed0_r1 = after1.claimedFees0;
+        uint256 claimed1_r1 = after1.claimedFees1;
+
+        // Round 2: generate more fees + rebalance again
+        _generateFees(30e18);
+        _rebalance();
+
+        AzothLens.PoolOverview memory after2 = lens.getPoolOverview(poolId);
+
+        // Cumulative claimed fees should only increase
+        assertTrue(after2.claimedFees0 >= claimed0_r1, "claimed0 should be monotonically increasing");
+        assertTrue(after2.claimedFees1 >= claimed1_r1, "claimed1 should be monotonically increasing");
+        assertTrue(after2.claimedFees0 > claimed0_r1 || after2.claimedFees1 > claimed1_r1, "total claimed should increase after more volume + rebalance");
+    }
+
+    function test_fees_consistentWithTransmuterState() public {
+        _depositAsUser(alice, 10e18);
+        _generateFees(50e18);
+        _rebalance();
+        _generateFees(20e18);
+
+        AzothLens.PoolOverview memory o = lens.getPoolOverview(poolId);
+
+        // Claimed must exactly match Transmuter storage
+        assertEq(o.claimedFees0, alm.totalFeesCollected0());
+        assertEq(o.claimedFees1, alm.totalFeesCollected1());
+
+        // Total fees (claimed + unclaimed) should be > claimed alone since
+        // we generated more volume after the rebalance
+        uint256 totalFees0 = o.claimedFees0 + o.unclaimedFees0;
+        uint256 totalFees1 = o.claimedFees1 + o.unclaimedFees1;
+        assertTrue(totalFees0 > o.claimedFees0 || totalFees1 > o.claimedFees1, "unclaimed should add to total after more swaps");
+    }
 }

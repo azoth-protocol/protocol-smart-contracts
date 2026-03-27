@@ -343,6 +343,16 @@ contract Transmuter is ITransmuter, ERC20Upgradeable, PausableUpgradeable, Reent
         });
     }
 
+    /// @notice Cumulative fees collected in token0 since deployment.
+    function totalFeesCollected0() external view returns (uint256) {
+        return _getStorage().totalFeesCollected0;
+    }
+
+    /// @notice Cumulative fees collected in token1 since deployment.
+    function totalFeesCollected1() external view returns (uint256) {
+        return _getStorage().totalFeesCollected1;
+    }
+
     /// @notice The underlying Uniswap V3 pool.
     function pool() external view override returns (IUniswapV3Pool) {
         return _getStorage().pool;
@@ -497,6 +507,10 @@ contract Transmuter is ITransmuter, ERC20Upgradeable, PausableUpgradeable, Reent
 
         fees0 = collect0 > uint128(burned0) ? uint128(collect0 - burned0) : 0;
         fees1 = collect1 > uint128(burned1) ? uint128(collect1 - burned1) : 0;
+
+        // Accumulate total fees collected
+        if (fees0 > 0) $.totalFeesCollected0 += fees0;
+        if (fees1 > 0) $.totalFeesCollected1 += fees1;
 
         // Forward CDP fee share (stables only) and notify the accumulator.
         // Token0 (WETH) fees stay in the ALM for compounding — Arcanum has no WETH accounting.

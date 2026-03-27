@@ -43,6 +43,9 @@ interface ITransmuter {
         address keeper;
         // Cap
         uint256 maxTotalSupply;
+        // Fee tracking
+        uint256 totalFeesCollected0;
+        uint256 totalFeesCollected1;
         // Swapper whitelist
         mapping(address => bool) allowedSwappers;
     }
@@ -92,6 +95,8 @@ interface ITransmuter {
     function pool() external view returns (IUniswapV3Pool);
     function token0() external view returns (address);
     function token1() external view returns (address);
+    function totalFeesCollected0() external view returns (uint256);
+    function totalFeesCollected1() external view returns (uint256);
 
     event Deposit(address indexed sender, address indexed to, uint256 shares, uint256 amount0, uint256 amount1);
     event Withdraw(address indexed sender, address indexed to, uint256 shares, uint256 amount0, uint256 amount1);

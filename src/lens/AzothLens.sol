@@ -9,6 +9,9 @@ import { ITransmuter } from "../interfaces/ITransmuter.sol";
 import { IArcanum } from "../interfaces/IArcanum.sol";
 import { IPythia } from "../interfaces/IPythia.sol";
 import { IUniswapV3Pool } from "@uniswap/v3-core/contracts/interfaces/IUniswapV3Pool.sol";
+import { PositionKey } from "@uniswap/v3-periphery/contracts/libraries/PositionKey.sol";
+import { TickMath } from "@uniswap/v3-core/contracts/libraries/TickMath.sol";
+import { Math } from "@openzeppelin/contracts/utils/math/Math.sol";
 
 interface IAthanorFull {
     function asset() external view returns (address);
@@ -68,6 +71,11 @@ contract AzothLens {
         uint256 almTotal0;
         uint256 almTotal1;
         int24[2][3] positions;
+        // Fees
+        uint256 claimedFees0;
+        uint256 claimedFees1;
+        uint256 unclaimedFees0;
+        uint256 unclaimedFees1;
         // CDP
         address cdpAddress;
         uint256 totalSupplied;
@@ -112,9 +120,21 @@ contract AzothLens {
         uint256 pendingFees;
     }
 
+    struct PositionBreakdown {
+        int24 tickLower;
+        int24 tickUpper;
+        uint128 liquidity;
+        uint256 amount0;
+        uint256 amount1;
+    }
+
     struct FullPoolData {
         PoolOverview overview;
         StrategyConfig strategy;
+        // Per-position breakdown: [wide, base, limit]
+        PositionBreakdown wide;
+        PositionBreakdown base;
+        PositionBreakdown limit;
         // Oracle
         uint256 volatilePrice;
         uint256 stablePrice;
@@ -174,6 +194,11 @@ contract AzothLens {
         (o.almTotal0, o.almTotal1) = alm.getTotalAmounts();
         o.positions = alm.getPositions();
 
+        // Fee data
+        o.claimedFees0 = alm.totalFeesCollected0();
+        o.claimedFees1 = alm.totalFeesCollected1();
+        (o.unclaimedFees0, o.unclaimedFees1) = _getUnclaimedFees(uniPool, o.almAddress, o.positions);
+
         // CDP data
         o.cdpAddress = vault.cdp();
         IArcanum cdp = IArcanum(o.cdpAddress);
@@ -184,7 +209,7 @@ contract AzothLens {
         o.liquidationBonus = _liquidationBonus(o.cdpAddress);
     }
 
-    /// @notice Full data for a single pool including strategy config and oracle prices.
+    /// @notice Full data for a single pool including strategy config, per-position breakdown, and oracle prices.
     function getFullPoolData(uint256 poolId) external view returns (FullPoolData memory data) {
         data.overview = getPoolOverview(poolId);
         data.strategy = getStrategyConfig(poolId);
@@ -192,6 +217,15 @@ contract AzothLens {
         IPythia oracle = IPythia(IAthanorFull(data.overview.vault).oracle());
         data.volatilePrice = oracle.getPrice(data.overview.volatileAsset);
         data.stablePrice = oracle.getPrice(data.overview.stableAsset);
+
+        // Per-position token breakdown
+        IUniswapV3Pool uniPool = IUniswapV3Pool(data.overview.uniPool);
+        (uint160 sqrtPriceX96,,,,,,) = uniPool.slot0();
+        int24[2][3] memory pos = data.overview.positions;
+
+        data.wide = _positionBreakdown(uniPool, data.overview.almAddress, pos[0][0], pos[0][1], sqrtPriceX96);
+        data.base = _positionBreakdown(uniPool, data.overview.almAddress, pos[1][0], pos[1][1], sqrtPriceX96);
+        data.limit = _positionBreakdown(uniPool, data.overview.almAddress, pos[2][0], pos[2][1], sqrtPriceX96);
     }
 
     /// @notice Strategy configuration for a pool's ALM.
@@ -385,5 +419,98 @@ contract AzothLens {
     function _suppliedAmount(address cdp, address user) internal view returns (uint256) {
         (bool ok, bytes memory data) = cdp.staticcall(abi.encodeWithSelector(bytes4(keccak256("suppliedAmount(address)")), user));
         return ok ? abi.decode(data, (uint256)) : 0;
+    }
+
+    /// @dev Read a position's liquidity from the pool and compute its token amounts.
+    function _positionBreakdown(IUniswapV3Pool uniPool, address almAddr, int24 tickLower, int24 tickUpper, uint160 sqrtPriceX96)
+        internal
+        view
+        returns (PositionBreakdown memory pb)
+    {
+        pb.tickLower = tickLower;
+        pb.tickUpper = tickUpper;
+        bytes32 key = PositionKey.compute(almAddr, tickLower, tickUpper);
+        (pb.liquidity,,,,) = uniPool.positions(key);
+        if (pb.liquidity > 0) {
+            uint160 sqrtA = TickMath.getSqrtRatioAtTick(tickLower);
+            uint160 sqrtB = TickMath.getSqrtRatioAtTick(tickUpper);
+            if (sqrtPriceX96 <= sqrtA) {
+                pb.amount0 = Math.mulDiv(uint256(pb.liquidity) << 96, sqrtB - sqrtA, uint256(sqrtB)) / sqrtA;
+            } else if (sqrtPriceX96 < sqrtB) {
+                pb.amount0 = Math.mulDiv(uint256(pb.liquidity) << 96, sqrtB - sqrtPriceX96, uint256(sqrtB)) / sqrtPriceX96;
+                pb.amount1 = Math.mulDiv(pb.liquidity, sqrtPriceX96 - sqrtA, 1 << 96);
+            } else {
+                pb.amount1 = Math.mulDiv(pb.liquidity, sqrtB - sqrtA, 1 << 96);
+            }
+        }
+    }
+
+    /// @dev Query unclaimed fees from all 3 ALM positions in the Uniswap V3 pool.
+    ///      Computes fees from feeGrowthInside accumulators (not just tokensOwed, which is stale between burns).
+    function _getUnclaimedFees(IUniswapV3Pool uniPool, address almAddress, int24[2][3] memory positions)
+        internal
+        view
+        returns (uint256 unclaimed0, uint256 unclaimed1)
+    {
+        (, int24 currentTick,,,,,) = uniPool.slot0();
+        uint256 feeGrowthGlobal0 = uniPool.feeGrowthGlobal0X128();
+        uint256 feeGrowthGlobal1 = uniPool.feeGrowthGlobal1X128();
+
+        for (uint256 i; i < 3; i++) {
+            int24 tickLower = positions[i][0];
+            int24 tickUpper = positions[i][1];
+            bytes32 key = PositionKey.compute(almAddress, tickLower, tickUpper);
+            (uint128 liquidity, uint256 fgInside0Last, uint256 fgInside1Last, uint128 owed0, uint128 owed1) = uniPool.positions(key);
+
+            unclaimed0 += owed0;
+            unclaimed1 += owed1;
+
+            if (liquidity > 0) {
+                // Compute current feeGrowthInside from tick state
+                (uint256 fgInside0, uint256 fgInside1) = _feeGrowthInside(uniPool, tickLower, tickUpper, currentTick, feeGrowthGlobal0, feeGrowthGlobal1);
+
+                // unchecked subtraction handles uint256 overflow (Uniswap V3 design)
+                unchecked {
+                    unclaimed0 += uint256(liquidity) * (fgInside0 - fgInside0Last) >> 128;
+                    unclaimed1 += uint256(liquidity) * (fgInside1 - fgInside1Last) >> 128;
+                }
+            }
+        }
+    }
+
+    /// @dev Compute feeGrowthInside for a tick range from the pool's tick accumulators.
+    function _feeGrowthInside(IUniswapV3Pool uniPool, int24 tickLower, int24 tickUpper, int24 currentTick, uint256 feeGrowthGlobal0, uint256 feeGrowthGlobal1)
+        internal
+        view
+        returns (uint256 fgInside0, uint256 fgInside1)
+    {
+        (,, uint256 fgOutside0Lower, uint256 fgOutside1Lower,,,,) = uniPool.ticks(tickLower);
+        (,, uint256 fgOutside0Upper, uint256 fgOutside1Upper,,,,) = uniPool.ticks(tickUpper);
+
+        uint256 fgBelow0;
+        uint256 fgBelow1;
+        uint256 fgAbove0;
+        uint256 fgAbove1;
+
+        unchecked {
+            if (currentTick >= tickLower) {
+                fgBelow0 = fgOutside0Lower;
+                fgBelow1 = fgOutside1Lower;
+            } else {
+                fgBelow0 = feeGrowthGlobal0 - fgOutside0Lower;
+                fgBelow1 = feeGrowthGlobal1 - fgOutside1Lower;
+            }
+
+            if (currentTick < tickUpper) {
+                fgAbove0 = fgOutside0Upper;
+                fgAbove1 = fgOutside1Upper;
+            } else {
+                fgAbove0 = feeGrowthGlobal0 - fgOutside0Upper;
+                fgAbove1 = feeGrowthGlobal1 - fgOutside1Upper;
+            }
+
+            fgInside0 = feeGrowthGlobal0 - fgBelow0 - fgAbove0;
+            fgInside1 = feeGrowthGlobal1 - fgBelow1 - fgAbove1;
+        }
     }
 }
