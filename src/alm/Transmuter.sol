@@ -105,6 +105,24 @@ contract Transmuter is ITransmuter, ERC20Upgradeable, PausableUpgradeable, Reent
         $.maxTotalSupply = _maxTotalSupply;
     }
 
+    /// @notice One-shot migration to set asymmetric thresholds. Callable once via upgradeToAndCall.
+    function reinitializeV2(
+        int24 _baseLowerThreshold,
+        int24 _baseUpperThreshold,
+        int24 _wideLowerThreshold,
+        int24 _wideUpperThreshold,
+        int24 _limitLowerThreshold,
+        int24 _limitUpperThreshold
+    ) external reinitializer(2) {
+        ALMStorage storage $ = _getStorage();
+        $.baseLowerThreshold = _baseLowerThreshold;
+        $.baseUpperThreshold = _baseUpperThreshold;
+        $.wideLowerThreshold = _wideLowerThreshold;
+        $.wideUpperThreshold = _wideUpperThreshold;
+        $.limitLowerThreshold = _limitLowerThreshold;
+        $.limitUpperThreshold = _limitUpperThreshold;
+    }
+
     /// @dev Only the owner may authorize an upgrade.
     function _authorizeUpgrade(address) internal view override {
         if (msg.sender != _getStorage().owner) revert AzothErrors.NotOwner();
