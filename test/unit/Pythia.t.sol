@@ -6,6 +6,7 @@ import { Pythia } from "../../src/oracle/Pythia.sol";
 import { ERC1967Proxy } from "@openzeppelin/contracts/proxy/ERC1967/ERC1967Proxy.sol";
 import { AzothErrors } from "../../src/libraries/AzothErrors.sol";
 
+/// @title Pythia (Oracle) Unit Tests
 contract PythiaTest is Test {
     Pythia oracle;
 
@@ -15,10 +16,7 @@ contract PythiaTest is Test {
     address constant USDC_USD_FEED = 0xe4c892BE702F8e0771122CCaAA0E50BF9639e2Fd;
 
     function setUp() public {
-        // Fork Arbitrum mainnet
         vm.createSelectFork(vm.envString("ARB_RPC_URL"), vm.envUint("FORK_BLOCK_NUMBER"));
-
-        // Deploy behind proxy
         Pythia impl = new Pythia();
         ERC1967Proxy proxy = new ERC1967Proxy(address(impl), abi.encodeCall(Pythia.initialize, (address(this))));
         oracle = Pythia(address(proxy));
@@ -26,41 +24,29 @@ contract PythiaTest is Test {
 
     function test_setOracle_ETH() public {
         oracle.setOracle(WETH, ETH_USD_FEED, 86400, 18);
-
         uint256 price = oracle.getPrice(WETH);
-        // ETH price should be roughly $1000-$10000 range
-        assertGt(price, 500e18, "ETH price too low");
-        assertLt(price, 20_000e18, "ETH price too high");
-
-        emit log_named_decimal_uint("ETH/USD price", price, 18);
+        assertGt(price, 500e18, "ETH price should be >$500");
+        assertLt(price, 20_000e18, "ETH price should be <$20000");
     }
 
     function test_setOracle_USDC() public {
         oracle.setOracle(USDC, USDC_USD_FEED, 86400, 6);
-
         uint256 price = oracle.getPrice(USDC);
-        // USDC should be ~$1
-        assertGt(price, 0.9e18, "USDC price too low");
-        assertLt(price, 1.1e18, "USDC price too high");
-
-        emit log_named_decimal_uint("USDC/USD price", price, 18);
+        assertGt(price, 0.9e18, "USDC price should be >$0.90");
+        assertLt(price, 1.1e18, "USDC price should be <$1.10");
     }
 
     function test_getValueUSD() public {
         oracle.setOracle(WETH, ETH_USD_FEED, 86400, 18);
         oracle.setOracle(USDC, USDC_USD_FEED, 86400, 6);
 
-        // 1 WETH → should be ~$2000-$5000 in USD
         uint256 ethValue = oracle.getValueUSD(WETH, 1e18);
-        assertGt(ethValue, 500e18);
-        assertLt(ethValue, 20_000e18);
-        emit log_named_decimal_uint("1 WETH value USD", ethValue, 18);
+        assertGt(ethValue, 500e18, "1 WETH should be worth >$500");
+        assertLt(ethValue, 20_000e18, "1 WETH should be worth <$20000");
 
-        // 3000 USDC → should be ~$3000
         uint256 usdcValue = oracle.getValueUSD(USDC, 3000e6);
-        assertGt(usdcValue, 2900e18);
-        assertLt(usdcValue, 3100e18);
-        emit log_named_decimal_uint("3000 USDC value USD", usdcValue, 18);
+        assertGt(usdcValue, 2900e18, "3000 USDC should be worth >$2900");
+        assertLt(usdcValue, 3100e18, "3000 USDC should be worth <$3100");
     }
 
     function test_revert_oracleNotSet() public {
@@ -75,15 +61,13 @@ contract PythiaTest is Test {
     }
 
     function test_upgradeability() public {
-        // Deploy a new implementation
         Pythia newImpl = new Pythia();
-
-        // Owner can upgrade
         oracle.upgradeToAndCall(address(newImpl), "");
 
         // Oracle still works after upgrade
         oracle.setOracle(WETH, ETH_USD_FEED, 86400, 18);
         uint256 price = oracle.getPrice(WETH);
-        assertGt(price, 500e18);
+        assertGt(price, 500e18, "Should still return valid price after upgrade");
+        assertLt(price, 20_000e18, "Should still return valid price after upgrade");
     }
 }

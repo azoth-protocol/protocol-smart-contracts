@@ -102,5 +102,6 @@ interface ITransmuter {
     event Withdraw(address indexed sender, address indexed to, uint256 shares, uint256 amount0, uint256 amount1);
     event Rebalance(int24 tick, uint256 totalAmount0, uint256 totalAmount1, uint256 totalSupply);
     event FeesDistributed(uint256 cdpFees0, uint256 cdpFees1, uint256 compounded0, uint256 compounded1);
+    event OwnershipTransferStarted(address indexed previousOwner, address indexed newOwner);
     event OwnershipTransferred(address indexed previousOwner, address indexed newOwner);
 }

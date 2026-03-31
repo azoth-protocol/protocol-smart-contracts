@@ -1,172 +1,91 @@
 // SPDX-License-Identifier: UNLICENSED
 pragma solidity 0.8.26;
 
-import "forge-std/Test.sol";
-import { Transmuter } from "../../src/alm/Transmuter.sol";
-import { ERC1967Proxy } from "@openzeppelin/contracts/proxy/ERC1967/ERC1967Proxy.sol";
-import { IERC20 } from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
-import { IUniswapV3Pool } from "@uniswap/v3-core/contracts/interfaces/IUniswapV3Pool.sol";
+import "../helpers/BaseTest.sol";
 import { AzothErrors } from "../../src/libraries/AzothErrors.sol";
 
-contract TransmuterTest is Test {
-    Transmuter alm;
-
-    address constant POOL = 0xC6962004f452bE9203591991D15f6b388e09E8D0;
-    address constant WETH = 0x82aF49447D8a07e3bd95BD0d56f35241523fBab1;
-    address constant USDC = 0xaf88d065e77c8cC2239327C5EDb3A432268e5831;
-
-    address owner = address(this);
-    address keeper = address(0xBEEF);
-    address vault;
-
-    // Whale addresses on Arbitrum for token sourcing
-    address constant WETH_WHALE = 0x489ee077994B6658eAfA855C308275EAd8097C4A; // Aave v3 pool
-    address constant USDC_WHALE = 0x489ee077994B6658eAfA855C308275EAd8097C4A;
-
-    function setUp() public {
-        vm.createSelectFork(vm.envString("ARB_RPC_URL"), vm.envUint("FORK_BLOCK_NUMBER"));
-
-        // Deploy ALM behind proxy
-        Transmuter impl = new Transmuter();
-        ERC1967Proxy proxy = new ERC1967Proxy(
-            address(impl),
-            abi.encodeCall(
-                Transmuter.initialize,
-                (
-                    POOL,
-                    owner,
-                    keeper,
-                    2230, // baseLowerThreshold
-                    2230, // baseUpperThreshold
-                    5300, // wideLowerThreshold
-                    5300, // wideUpperThreshold
-                    490, // limitLowerThreshold
-                    490, // limitUpperThreshold
-                    100_000, // wideRangeWeight: 10% of 1e6
-                    100_000, // cdpFeeShare: 10% of 1e6
-                    3600, // period: 1 hour
-                    500, // maxTwapDeviation: 500 ticks
-                    600, // twapDuration: 10 min
-                    type(uint256).max // maxTotalSupply
-                )
-            )
-        );
-        alm = Transmuter(address(proxy));
-
-        // For testing, this contract acts as vault
-        vault = address(this);
-        alm.setVault(vault);
+/// @title Transmuter Unit Tests
+/// @notice Core ALM: initialize, deposit, withdraw, rebalance, positions.
+contract TransmuterTest is BaseTest {
+    function setUp() public override {
+        super.setUp();
+        // Allow this contract to call ALM directly for isolated tests
+        alm.setVault(address(this));
     }
 
-    function _getTokens(uint256 wethAmount, uint256 usdcAmount) internal {
-        vm.startPrank(WETH_WHALE);
-        if (wethAmount > 0) IERC20(WETH).transfer(address(this), wethAmount);
-        if (usdcAmount > 0) IERC20(USDC).transfer(address(this), usdcAmount);
-        vm.stopPrank();
+    function _depositDirect(uint256 wethAmt, uint256 usdcAmt) internal returns (uint256 shares, uint256 used0, uint256 used1) {
+        deal(WETH, address(this), wethAmt);
+        deal(USDC, address(this), usdcAmt);
+        IERC20(WETH).approve(address(alm), wethAmt);
+        IERC20(USDC).approve(address(alm), usdcAmt);
+        (shares, used0, used1) = alm.deposit(wethAmt, usdcAmt, 0, 0, address(this));
     }
 
     function test_initialize() public view {
-        assertEq(address(alm.pool()), POOL);
-        assertEq(alm.token0(), WETH);
-        assertEq(alm.token1(), USDC);
-        assertEq(alm.totalSupply(), 0);
+        assertEq(address(alm.pool()), POOL, "Pool address mismatch");
+        assertEq(alm.token0(), WETH, "Token0 should be WETH");
+        assertEq(alm.token1(), USDC, "Token1 should be USDC");
+        assertEq(alm.totalSupply(), 0, "Initial supply should be 0");
     }
 
     function test_firstDeposit() public {
-        uint256 wethAmt = 1e18; // 1 WETH
-        uint256 usdcAmt = 2000e6; // 2000 USDC
+        (uint256 shares, uint256 used0, uint256 used1) = _depositDirect(1e18, 2000e6);
 
-        _getTokens(wethAmt, usdcAmt);
-        IERC20(WETH).approve(address(alm), wethAmt);
-        IERC20(USDC).approve(address(alm), usdcAmt);
+        assertGt(shares, 1e15, "Should mint meaningful shares for 1 WETH + 2000 USDC");
+        assertGt(alm.totalSupply(), shares, "Total supply = shares + dead shares");
+        assertEq(alm.balanceOf(address(0xdead)), 1000, "Dead address holds MINIMUM_LIQUIDITY");
+        assertGt(used0, 0, "Should use some WETH");
+        assertGt(used1, 0, "Should use some USDC");
 
-        (uint256 shares, uint256 used0, uint256 used1) = alm.deposit(wethAmt, usdcAmt, 0, 0, address(this));
-
-        assertGt(shares, 0, "Should mint shares");
-        assertGt(alm.totalSupply(), 0, "Total supply should increase");
-
-        emit log_named_decimal_uint("Shares minted", shares, 18);
-        emit log_named_decimal_uint("WETH used", used0, 18);
-        emit log_named_decimal_uint("USDC used", used1, 6);
-
-        // ALM should have deployed liquidity — check positions
         (uint256 total0, uint256 total1) = alm.getTotalAmounts();
-        assertGt(total0 + total1, 0, "Should have liquidity deployed");
-        emit log_named_decimal_uint("Total WETH in ALM", total0, 18);
-        emit log_named_decimal_uint("Total USDC in ALM", total1, 6);
+        assertGt(total0, 0.9e18, "ALM should hold ~1 WETH");
+        assertGt(total1, 1800e6, "ALM should hold ~2000 USDC");
     }
 
     function test_depositAndWithdraw() public {
-        uint256 wethAmt = 1e18;
-        uint256 usdcAmt = 2000e6;
+        (uint256 shares,,) = _depositDirect(1e18, 2000e6);
 
-        _getTokens(wethAmt, usdcAmt);
-        IERC20(WETH).approve(address(alm), wethAmt);
-        IERC20(USDC).approve(address(alm), usdcAmt);
-
-        (uint256 shares,,) = alm.deposit(wethAmt, usdcAmt, 0, 0, address(this));
-
-        // Record balances before withdraw
         uint256 wethBefore = IERC20(WETH).balanceOf(address(this));
         uint256 usdcBefore = IERC20(USDC).balanceOf(address(this));
 
-        // Withdraw all shares
         (uint256 out0, uint256 out1) = alm.withdraw(shares, 0, 0, address(this));
 
         uint256 wethAfter = IERC20(WETH).balanceOf(address(this));
         uint256 usdcAfter = IERC20(USDC).balanceOf(address(this));
 
-        assertEq(wethAfter - wethBefore, out0, "WETH mismatch");
-        assertEq(usdcAfter - usdcBefore, out1, "USDC mismatch");
-
-        // Should get back roughly what was deposited (minus rounding)
-        emit log_named_decimal_uint("WETH returned", out0, 18);
-        emit log_named_decimal_uint("USDC returned", out1, 6);
-
-        // ALM should be nearly empty
-        assertLt(alm.totalSupply(), 1e3 + 1, "Should only have dead shares");
+        assertEq(wethAfter - wethBefore, out0, "WETH balance delta must match out0");
+        assertEq(usdcAfter - usdcBefore, out1, "USDC balance delta must match out1");
+        assertGt(out0, 0.9e18, "Should get back ~1 WETH (minus rounding)");
+        assertGt(out1, 1800e6, "Should get back ~2000 USDC (minus rounding)");
+        assertLt(alm.totalSupply(), 1001, "Should only have dead shares remaining");
     }
 
     function test_rebalance() public {
-        uint256 wethAmt = 1e18;
-        uint256 usdcAmt = 2000e6;
+        _depositDirect(1e18, 2000e6);
 
-        _getTokens(wethAmt, usdcAmt);
-        IERC20(WETH).approve(address(alm), wethAmt);
-        IERC20(USDC).approve(address(alm), usdcAmt);
+        (uint256 t0Before, uint256 t1Before) = alm.getTotalAmounts();
 
-        alm.deposit(wethAmt, usdcAmt, 0, 0, address(this));
-
-        // Warp time past period
         vm.warp(block.timestamp + 3601);
-
-        // Keeper rebalances
         vm.prank(keeper);
         alm.rebalance();
 
-        // Positions should still exist
-        (uint256 total0, uint256 total1) = alm.getTotalAmounts();
-        assertGt(total0 + total1, 0, "Should still have liquidity");
-
-        emit log_named_decimal_uint("Post-rebalance WETH", total0, 18);
-        emit log_named_decimal_uint("Post-rebalance USDC", total1, 6);
+        (uint256 t0After, uint256 t1After) = alm.getTotalAmounts();
+        assertGt(t0After + t1After, 0, "Should still have liquidity");
+        // Rebalance should not lose value (allow 0.1% rounding)
+        uint256 valueBefore = t0Before + t1Before;
+        uint256 valueAfter = t0After + t1After;
+        assertGe(valueAfter * 1000, valueBefore * 999, "Rebalance should not lose >0.1% value");
     }
 
     function test_rebalance_tooSoon_reverts() public {
-        uint256 wethAmt = 1e18;
-        uint256 usdcAmt = 2000e6;
+        _depositDirect(1e18, 2000e6);
 
-        _getTokens(wethAmt, usdcAmt);
-        IERC20(WETH).approve(address(alm), wethAmt);
-        IERC20(USDC).approve(address(alm), usdcAmt);
-        alm.deposit(wethAmt, usdcAmt, 0, 0, address(this));
-
-        // First rebalance is always allowed (lastTimestamp == 0)
+        // First rebalance
         vm.warp(block.timestamp + 3601);
         vm.prank(keeper);
         alm.rebalance();
 
-        // Second rebalance immediately after should fail
+        // Second rebalance immediately → revert
         vm.prank(keeper);
         vm.expectRevert(AzothErrors.RebalanceTooSoon.selector);
         alm.rebalance();
@@ -178,31 +97,32 @@ contract TransmuterTest is Test {
         alm.rebalance();
     }
 
-    function test_positions_after_firstDeposit() public {
-        uint256 wethAmt = 1e18;
-        uint256 usdcAmt = 2000e6;
+    function test_positions_after_rebalance() public {
+        _depositDirect(1e18, 2000e6);
 
-        _getTokens(wethAmt, usdcAmt);
-        IERC20(WETH).approve(address(alm), wethAmt);
-        IERC20(USDC).approve(address(alm), usdcAmt);
-        alm.deposit(wethAmt, usdcAmt, 0, 0, address(this));
-
-        // After first deposit, positions should be at zero ticks (not yet rebalanced)
-        // but after rebalance they should be set
         vm.warp(block.timestamp + 3601);
         vm.prank(keeper);
         alm.rebalance();
 
         int24[2][3] memory pos = alm.getPositions();
-        // Wide should be widest
+        int24 tickSpacing = IUniswapV3Pool(POOL).tickSpacing();
+
+        // All positions: lower < upper
+        for (uint256 i; i < 3; i++) {
+            assertLt(pos[i][0], pos[i][1], "tickLower must be < tickUpper");
+            assertEq(pos[i][0] % tickSpacing, 0, "Lower tick not aligned to tickSpacing");
+            assertEq(pos[i][1] % tickSpacing, 0, "Upper tick not aligned to tickSpacing");
+        }
+
+        // Wide > Base > Limit in range width
+        int24 wideRange = pos[0][1] - pos[0][0];
+        int24 baseRange = pos[1][1] - pos[1][0];
+        int24 limitRange = pos[2][1] - pos[2][0];
+        assertGt(wideRange, baseRange, "Wide should be wider than base");
+        assertGt(baseRange, limitRange, "Base should be wider than limit");
+
+        // Wide should encompass base
         assertLt(pos[0][0], pos[1][0], "Wide lower should be below base lower");
         assertGt(pos[0][1], pos[1][1], "Wide upper should be above base upper");
-
-        emit log_named_int("Wide lower", pos[0][0]);
-        emit log_named_int("Wide upper", pos[0][1]);
-        emit log_named_int("Base lower", pos[1][0]);
-        emit log_named_int("Base upper", pos[1][1]);
-        emit log_named_int("Limit lower", pos[2][0]);
-        emit log_named_int("Limit upper", pos[2][1]);
     }
 }

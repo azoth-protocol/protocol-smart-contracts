@@ -19,7 +19,7 @@ interface IArcanum {
     function withdrawCollateral(uint256 almShares) external;
 
     // Fee distribution
-    function notifyFees(uint256 amount) external;
+    function notifyFees(uint256 stableFees, uint256 volatileFees) external;
 
     // Liquidation
     function liquidate(address borrower, uint256 debtToRepay) external;
@@ -33,7 +33,8 @@ interface IArcanum {
     function collateralValueOf(address borrower) external view returns (uint256);
     function availableLiquidity() external view returns (uint256);
     function getCollateralRatio(address borrower) external view returns (uint256);
-    function pendingFees(address supplier) external view returns (uint256);
+    function pendingStableFees(address supplier) external view returns (uint256);
+    function pendingVolatileFees(address supplier) external view returns (uint256);
 
     // Events
     event Supplied(address indexed supplier, uint256 amount);
@@ -42,6 +43,7 @@ interface IArcanum {
     event Repaid(address indexed borrower, uint256 amount);
     event CollateralPosted(address indexed borrower, uint256 almShares);
     event CollateralWithdrawn(address indexed borrower, uint256 almShares);
-    event FeesClaimed(address indexed supplier, uint256 amount);
+    event StableFeesClaimed(address indexed supplier, uint256 amount);
+    event VolatileFeesClaimed(address indexed supplier, uint256 amount);
     event Liquidated(address indexed borrower, address indexed liquidator, uint256 debtRepaid, uint256 collateralSeized);
 }

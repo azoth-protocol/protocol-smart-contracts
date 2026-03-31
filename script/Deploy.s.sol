@@ -9,6 +9,7 @@ import { Arcanum } from "../src/cdp/Arcanum.sol";
 import { Athanor } from "../src/vault/Athanor.sol";
 import { Quintessence } from "../src/router/Quintessence.sol";
 import { AzothLens } from "../src/lens/AzothLens.sol";
+import { IERC20 } from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 
 /// @title Deploy — Full Azoth protocol deployment on Arbitrum One
 /// @notice Deploys all 5 contracts behind UUPS proxies for the WETH/USDC 0.05% pool.
@@ -169,6 +170,25 @@ contract Deploy is Script {
         AzothLens lens = new AzothLens(address(quintessence));
 
         console.log("AzothLens:", address(lens));
+
+        // ═══════════════════════════════════════════════════════
+        //  8. SEED: Supply 30 USDC to CDP + Deposit 0.007 WETH into Vault
+        // ═══════════════════════════════════════════════════════
+
+        // Arcanum needs volatile asset set for dual-fee tracking
+        arcanum.setVolatileAsset(WETH);
+
+        // Supply 30 USDC to CDP so the vault can borrow
+        uint256 seedSupply = 30e6; // 30 USDC
+        IERC20(USDC).approve(address(arcanum), seedSupply);
+        arcanum.supply(seedSupply);
+        console.log("Seeded CDP with 30 USDC");
+
+        // Deposit 0.007 WETH into the vault
+        uint256 seedDeposit = 0.007 ether; // 0.007 WETH
+        IERC20(WETH).approve(address(athanor), seedDeposit);
+        athanor.deposit(seedDeposit, owner);
+        console.log("Deposited 0.007 WETH into vault");
 
         vm.stopBroadcast();
 

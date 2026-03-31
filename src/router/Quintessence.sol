@@ -23,7 +23,8 @@ import { AzothErrors } from "../libraries/AzothErrors.sol";
 ///   - Swapper whitelisting is per-vault; the vault owner calls `vault.setAllowedSwapper` directly.
 ///
 /// Approval guide (users approve the router only):
-///   deposit / mint / addCollateral  → approve router for volatile token (e.g. WETH)
+///   deposit / mint                   → approve router for volatile token (e.g. WETH)
+///   addCollateral                    → approve router for volatile + stable tokens
 ///   repayDebt                       → approve router for stable token (e.g. USDC)
 ///   redeem / withdraw               → approve router for vault ERC-20 shares
 ///   withdrawWithSwap                → approve router for vault ERC-20 shares
@@ -199,19 +200,39 @@ contract Quintessence is IQuintessence, OwnableUpgradeable, PausableUpgradeable,
     //                     CR MANAGEMENT
     // ═══════════════════════════════════════════════════════════
 
-    /// @notice Add volatile collateral to improve the pool's collateral ratio.
-    ///         Mints vault shares directly to msg.sender.
-    ///         User approves the router for `volatileAmount` of the volatile token.
+    /// @notice Add collateral (volatile + stable) to improve the pool's collateral ratio.
+    ///         Mints vault shares directly to msg.sender. No borrowing — pure collateral addition.
+    ///         User approves the router for both tokens. Unused tokens are refunded.
     /// @param poolId          Target pool identifier.
-    /// @param volatileAmount  Volatile tokens to add as collateral (native decimals).
+    /// @param volatileAmount  Volatile tokens to add (native decimals). Can be 0.
+    /// @param stableAmount    Stable tokens to add (native decimals). Can be 0.
     /// @return shares         Vault shares minted to msg.sender.
-    function addCollateral(uint256 poolId, uint256 volatileAmount) external nonReentrant returns (uint256 shares) {
+    function addCollateral(uint256 poolId, uint256 volatileAmount, uint256 stableAmount) external nonReentrant returns (uint256 shares) {
         PoolInfo memory pool = _requirePool(poolId);
-        IERC20 volatile = IERC20(Athanor(pool.vault).asset());
+        Athanor vault = Athanor(pool.vault);
+        IERC20 volatile = IERC20(vault.asset());
+        IERC20 stable = IERC20(vault.stableAsset());
 
-        volatile.safeTransferFrom(msg.sender, address(this), volatileAmount);
-        volatile.forceApprove(pool.vault, volatileAmount);
-        shares = Athanor(pool.vault).addCollateral(volatileAmount, msg.sender);
+        // Fix #11: snapshot balances before to use delta-based refund
+        uint256 vBefore = volatile.balanceOf(address(this));
+        uint256 sBefore = stable.balanceOf(address(this));
+
+        if (volatileAmount > 0) {
+            volatile.safeTransferFrom(msg.sender, address(this), volatileAmount);
+            volatile.forceApprove(pool.vault, volatileAmount);
+        }
+        if (stableAmount > 0) {
+            stable.safeTransferFrom(msg.sender, address(this), stableAmount);
+            stable.forceApprove(pool.vault, stableAmount);
+        }
+
+        shares = vault.addCollateral(volatileAmount, stableAmount, msg.sender);
+
+        // Refund only the delta (tokens returned by the vault), not pre-existing balance
+        uint256 vAfter = volatile.balanceOf(address(this));
+        uint256 sAfter = stable.balanceOf(address(this));
+        if (vAfter > vBefore) volatile.safeTransfer(msg.sender, vAfter - vBefore);
+        if (sAfter > sBefore) stable.safeTransfer(msg.sender, sAfter - sBefore);
     }
 
     /// @notice Repay pool-level CDP debt with stablecoins to improve the collateral ratio.
@@ -227,6 +248,10 @@ contract Quintessence is IQuintessence, OwnableUpgradeable, PausableUpgradeable,
         stable.safeTransferFrom(msg.sender, address(this), stableAmount);
         stable.forceApprove(pool.vault, stableAmount);
         shares = Athanor(pool.vault).repayDebt(stableAmount, msg.sender);
+
+        // Fix #2: Refund any excess stables not consumed (debt was less than stableAmount)
+        uint256 leftover = stable.balanceOf(address(this));
+        if (leftover > 0) stable.safeTransfer(msg.sender, leftover);
     }
 
     // ═══════════════════════════════════════════════════════════

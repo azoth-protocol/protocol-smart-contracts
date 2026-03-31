@@ -88,7 +88,7 @@ contract Athanor is IAthanor, ERC4626Upgradeable, OwnableUpgradeable, PausableUp
         cdp = Arcanum(_cdp);
         oracle = IPythia(_oracle);
         stableDecimals = _stableDecimals;
-        internalSlippageBps = 200; // 2% default
+        internalSlippageBps = 50; // 0.5% default
         if (_swapRouter != address(0)) allowedSwappers[_swapRouter] = true;
     }
 
@@ -205,6 +205,7 @@ contract Athanor is IAthanor, ERC4626Upgradeable, OwnableUpgradeable, PausableUp
         _mint(receiver, shares);
         _enforceHealthyCR();
         emit Deposit(caller, receiver, assets, shares);
+        _emitPriceSnapshot();
     }
 
     /// @dev Core withdraw logic: burn shares → unwind ALM → repay CDP debt → return tokens.
@@ -237,6 +238,7 @@ contract Athanor is IAthanor, ERC4626Upgradeable, OwnableUpgradeable, PausableUp
 
         _enforceHealthyCR();
         emit Withdraw(caller, receiver, owner_, assets, shares);
+        _emitPriceSnapshot();
     }
 
     // ═══════════════════════════════════════════════════════════
@@ -332,6 +334,7 @@ contract Athanor is IAthanor, ERC4626Upgradeable, OwnableUpgradeable, PausableUp
         }
 
         _enforceHealthyCR();
+        _emitPriceSnapshot();
     }
 
     // ═══════════════════════════════════════════════════════════
@@ -343,55 +346,51 @@ contract Athanor is IAthanor, ERC4626Upgradeable, OwnableUpgradeable, PausableUp
     /// @param volatileAmount  Volatile tokens to add (native decimals).
     /// @param receiver        Address to receive the newly minted vault shares.
     /// @return shares         Vault shares minted.
-    function addCollateral(uint256 volatileAmount, address receiver) external nonReentrant returns (uint256 shares) {
-        if (volatileAmount == 0) revert AzothErrors.ZeroAmount();
+    function addCollateral(uint256 volatileAmount, uint256 stableAmount, address receiver) external nonReentrant whenNotPaused returns (uint256 shares) {
+        if (volatileAmount == 0 && stableAmount == 0) revert AzothErrors.ZeroAmount();
         if (receiver == address(0)) revert AzothErrors.ZeroAddress();
 
         // Snapshot BEFORE state changes so share price isn't inflated by the collateral we're about to add
         uint256 currentAssets = totalAssets();
         uint256 currentSupply = totalSupply();
 
-        SafeERC20.safeTransferFrom(IERC20(asset()), msg.sender, address(this), volatileAmount);
+        // Pull tokens from caller (no borrowing — pure collateral addition)
+        if (volatileAmount > 0) SafeERC20.safeTransferFrom(IERC20(asset()), msg.sender, address(this), volatileAmount);
+        if (stableAmount > 0) SafeERC20.safeTransferFrom(stableAsset, msg.sender, address(this), stableAmount);
 
-        uint256 volatilePrice = oracle.getPrice(asset());
-        uint256 stableNeeded = AthanorLib.toStableAmount(volatileAmount, volatilePrice, _assetDecimals(), stableDecimals);
-        uint256 stableToUse = Math.min(stableNeeded, cdp.availableLiquidity());
-
-        if (stableToUse > 0) cdp.borrow(stableToUse);
-
+        // Deposit into ALM — it will use amounts in the current pool ratio
         bool volatileIsToken0 = asset() == alm.token0();
-        (uint256 amt0, uint256 amt1) = AthanorLib.sortAmounts(volatileIsToken0, volatileAmount, stableToUse);
-        IERC20(asset()).forceApprove(address(alm), volatileAmount);
-        if (stableToUse > 0) stableAsset.forceApprove(address(alm), stableToUse);
-        uint256 almShares;
-        {
-            uint256 slipMul = 10_000 - internalSlippageBps;
-            uint256 minAmt0 = (amt0 * slipMul) / 10_000;
-            uint256 minAmt1 = (amt1 * slipMul) / 10_000;
-            (almShares,,) = alm.deposit(amt0, amt1, minAmt0, minAmt1, address(this));
-        }
+        (uint256 amt0, uint256 amt1) = AthanorLib.sortAmounts(volatileIsToken0, volatileAmount, stableAmount);
+        if (volatileAmount > 0) IERC20(asset()).forceApprove(address(alm), volatileAmount);
+        if (stableAmount > 0) stableAsset.forceApprove(address(alm), stableAmount);
 
+        // No slippage minimums — addCollateral accepts arbitrary token ratios and
+        // the ALM constrains to the pool ratio, refunding the excess below.
+        // The TWAP check inside the ALM deposit prevents price manipulation.
+        (uint256 almShares, uint256 used0, uint256 used1) = alm.deposit(amt0, amt1, 0, 0, address(this));
+
+        // Post ALM shares as collateral (no new debt created)
         IERC20(address(alm)).forceApprove(address(cdp), almShares);
         cdp.postCollateral(almShares);
 
-        // Repay any borrowed stable that wasn't consumed by the ALM deposit
-        if (stableToUse > 0) {
-            uint256 stableBalance = stableAsset.balanceOf(address(this));
-            if (stableBalance > 0) {
-                uint256 repayAmt = Math.min(stableBalance, stableToUse);
-                stableAsset.forceApprove(address(cdp), repayAmt);
-                cdp.repay(repayAmt);
-            }
+        // Refund any tokens not consumed by the ALM (ratio mismatch)
+        (uint256 usedVolatile, uint256 usedStable) = AthanorLib.unsortAmounts(volatileIsToken0, used0, used1);
+        if (volatileAmount > usedVolatile) {
+            SafeERC20.safeTransfer(IERC20(asset()), msg.sender, volatileAmount - usedVolatile);
+        }
+        if (stableAmount > usedStable) {
+            SafeERC20.safeTransfer(stableAsset, msg.sender, stableAmount - usedStable);
         }
 
-        // Use pre-mutation values so the caller isn't shortchanged by the equity increase they just caused
-        shares = (currentSupply == 0) ? volatileAmount : (volatileAmount * currentSupply) / currentAssets;
+        // Mint vault shares based on USD value of what was actually consumed
+        uint256 volatilePrice = oracle.getPrice(asset());
+        uint256 stablePrice = oracle.getPrice(address(stableAsset));
+        uint256 addedValueUSD = (usedVolatile * volatilePrice) / (10 ** _assetDecimals()) + (usedStable * stablePrice) / (10 ** stableDecimals);
+        uint256 addedVolatileEquiv = (addedValueUSD * (10 ** _assetDecimals())) / volatilePrice;
+        shares = (currentSupply == 0) ? addedVolatileEquiv : (addedVolatileEquiv * currentSupply) / currentAssets;
         _mint(receiver, shares);
 
-        // Ensure position remains healthy after addCollateral
-        _enforceHealthyCR();
-
-        emit CollateralAdded(msg.sender, volatileAmount, shares);
+        emit CollateralAdded(msg.sender, usedVolatile, usedStable, shares);
     }
 
     /// @notice Repay vault-level CDP debt with stablecoins to improve the collateral ratio.
@@ -399,7 +398,7 @@ contract Athanor is IAthanor, ERC4626Upgradeable, OwnableUpgradeable, PausableUp
     /// @param stableAmount  Stable tokens to repay (native decimals); capped at current debt.
     /// @param receiver      Address to receive the newly minted vault shares.
     /// @return shares       Vault shares minted.
-    function repayDebt(uint256 stableAmount, address receiver) external nonReentrant returns (uint256 shares) {
+    function repayDebt(uint256 stableAmount, address receiver) external nonReentrant whenNotPaused returns (uint256 shares) {
         if (stableAmount == 0) revert AzothErrors.ZeroAmount();
         if (receiver == address(0)) revert AzothErrors.ZeroAddress();
         uint256 currentDebt = cdp.debtOf(address(this));
@@ -496,12 +495,10 @@ contract Athanor is IAthanor, ERC4626Upgradeable, OwnableUpgradeable, PausableUp
     }
 
     /// @dev Enforce that the vault's CDP position is healthy.
-    ///      When collateral is zero and only dust-level debt remains (≤ $0.10 equivalent),
-    ///      this is tolerated as an inherent LP math rounding artifact. Accumulated across
-    ///      many deposit/withdraw cycles, a few wei per operation can reach tens of thousands
-    ///      of native units for low-decimal stables like USDC (6 decimals).
+    ///      When collateral is zero and only dust-level debt remains, auto-repay it
+    ///      from idle stables to prevent accumulation of bad debt over many cycles.
     ///      For non-dust amounts, delegates to `cdp.checkCR()`.
-    function _enforceHealthyCR() internal view {
+    function _enforceHealthyCR() internal {
         uint256 debt = cdp.debtOf(address(this));
         uint256 collateral = cdp.collateralOf(address(this));
         if (debt > 0 && collateral == 0) {
@@ -509,6 +506,12 @@ contract Athanor is IAthanor, ERC4626Upgradeable, OwnableUpgradeable, PausableUp
             // token-ratio drift from Uniswap V3 position rebalancing
             uint256 dustThreshold = 5 * 10 ** (uint256(stableDecimals) - 1);
             if (debt > dustThreshold) revert AzothErrors.CRTooLow();
+            // Auto-repay dust debt from idle stables to prevent accumulation
+            uint256 available = stableAsset.balanceOf(address(this));
+            if (available >= debt) {
+                stableAsset.forceApprove(address(cdp), debt);
+                cdp.repay(debt);
+            }
             return;
         }
         cdp.checkCR();
@@ -517,5 +520,26 @@ contract Athanor is IAthanor, ERC4626Upgradeable, OwnableUpgradeable, PausableUp
     /// @dev ERC-4626 asset decimals. Equals the volatile token's decimal count.
     function _assetDecimals() internal view returns (uint8) {
         return decimals();
+    }
+
+    /// @dev Emit a PriceSnapshot event with current vault share price and ALM share price.
+    ///      Called after Deposit, Withdraw, and WithdrawWithSwap for backend indexing.
+    function _emitPriceSnapshot() internal {
+        uint256 vaultSharePrice;
+        uint256 supply = totalSupply();
+        if (supply > 0) {
+            vaultSharePrice = (totalAssets() * WAD) / supply;
+        }
+
+        uint256 almSharePriceUSD;
+        uint256 almSupply = IERC20(address(alm)).totalSupply();
+        if (almSupply > 0) {
+            (uint256 total0, uint256 total1) = alm.getTotalAmounts();
+            uint256 value0 = oracle.getValueUSD(alm.token0(), total0);
+            uint256 value1 = oracle.getValueUSD(alm.token1(), total1);
+            almSharePriceUSD = ((value0 + value1) * WAD) / almSupply;
+        }
+
+        emit PriceSnapshot(vaultSharePrice, almSharePriceUSD);
     }
 }

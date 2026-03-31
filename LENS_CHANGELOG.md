@@ -115,12 +115,16 @@ Each `PositionBreakdown` contains:
   overview: PoolOverview,
   strategy: StrategyConfig,
   // --- NEW ---
-  wide: PositionBreakdown,   // wide range position breakdown
-  base: PositionBreakdown,   // base range position breakdown
-  limit: PositionBreakdown,  // limit order position breakdown
+  wide: PositionBreakdown,       // wide range position breakdown
+  base: PositionBreakdown,       // base range position breakdown
+  limit: PositionBreakdown,      // limit order position breakdown
   // -----------
   volatilePrice: bigint,
-  stablePrice: bigint
+  stablePrice: bigint,
+  // --- NEW (exchange rates) ---
+  vaultSharePrice: bigint,       // 1 vault share = X volatile tokens (WAD). e.g., 1.05e18 = 1 share redeems 1.05 WETH
+  almSharePriceUSD: bigint       // 1 ALM share value in USD (WAD). e.g., 4200e18 = $4200 per ALM share
+  // ---
 }
 ```
 
@@ -183,6 +187,29 @@ const totalUSD = wideUSD + baseUSD + limitUSD;
 const widePct = (wideUSD / totalUSD * 100).toFixed(1);   // e.g., "10.2%"
 const basePct = (baseUSD / totalUSD * 100).toFixed(1);   // e.g., "85.3%"
 const limitPct = (limitUSD / totalUSD * 100).toFixed(1);  // e.g., "4.5%"
+```
+
+### Exchange Rates & APY Calculation
+
+```ts
+const data = await lens.getFullPoolData(poolId);
+
+// Vault share price: how much WETH 1 vault share is worth
+const vaultSharePriceWETH = Number(data.vaultSharePrice) / 1e18;
+// e.g., 1.05 means 1 vault share redeems 1.05 WETH
+
+// ALM share price: USD value of 1 ALM share
+const almSharePriceUSD = Number(data.almSharePriceUSD) / 1e18;
+// e.g., 4200.50 means 1 ALM share is worth $4,200.50
+
+// APY calculation: snapshot these daily, then:
+// const dailyReturn = (almSharePriceToday - almSharePriceYesterday) / almSharePriceYesterday;
+// const apy = ((1 + dailyReturn) ** 365 - 1) * 100; // percentage
+
+// Vault APY (leveraged):
+// const vaultDailyReturn = (vaultSharePriceToday - vaultSharePriceYesterday) / vaultSharePriceYesterday;
+// const vaultAPY = ((1 + vaultDailyReturn) ** 365 - 1) * 100;
+// Vault APY > ALM APY due to 2x leverage on fee yield
 ```
 
 ### Active User Positions (Portfolio Page)

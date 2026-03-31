@@ -71,6 +71,7 @@ abstract contract BaseTest is Test {
         alm.setCDP(address(cdp));
         alm.setKeeper(keeper);
         cdp.setAuthorizedBorrower(address(vault), true);
+        cdp.setVolatileAsset(WETH);
 
         swapHelper = new SwapHelper(POOL);
 
@@ -129,5 +130,11 @@ abstract contract BaseTest is Test {
         uint256 supply = vault.totalSupply();
         if (supply == 0) return 0;
         return (equity * WAD) / supply;
+    }
+
+    /// @notice Mock Chainlink ETH/USD feed to simulate price changes.
+    /// @param newPriceUSD ETH price in USD with 8 decimals (Chainlink format), e.g., 2000_00000000 = $2000.
+    function _mockETHPrice(int256 newPriceUSD) internal {
+        vm.mockCall(ETH_USD_FEED, abi.encodeWithSignature("latestRoundData()"), abi.encode(uint80(1), newPriceUSD, block.timestamp, block.timestamp, uint80(1)));
     }
 }

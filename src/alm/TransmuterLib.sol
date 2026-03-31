@@ -55,7 +55,8 @@ library TransmuterLib {
             if (cross == 0) revert AzothErrors.ZeroCross();
             amount0 = (cross - 1) / total1 + 1; // ceil division
             amount1 = (cross - 1) / total0 + 1;
-            shares = (cross * _totalSupply) / total0 / total1;
+            // Use mulDiv to avoid precision loss from sequential division
+            shares = FullMath.mulDiv(cross, _totalSupply, uint256(total0) * uint256(total1));
         }
     }
 
@@ -213,15 +214,11 @@ library TransmuterLib {
     /// @dev Compute pending fees for one token using the Uniswap V3 feeGrowth accounting.
     ///      All arithmetic is in unchecked blocks because feeGrowth values are designed
     ///      to underflow safely (they use modular 256-bit arithmetic).
-    function _computeFeesEarned(
-        IUniswapV3Pool pool,
-        bool isZero,
-        uint256 feeGrowthInsideLast,
-        int24 tick,
-        int24 tickLower,
-        int24 tickUpper,
-        uint128 liquidity
-    ) private view returns (uint256 fee) {
+    function _computeFeesEarned(IUniswapV3Pool pool, bool isZero, uint256 feeGrowthInsideLast, int24 tick, int24 tickLower, int24 tickUpper, uint128 liquidity)
+        private
+        view
+        returns (uint256 fee)
+    {
         uint256 feeGrowthOutsideLower;
         uint256 feeGrowthOutsideUpper;
         uint256 feeGrowthGlobal;

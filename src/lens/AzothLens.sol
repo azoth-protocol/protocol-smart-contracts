@@ -117,7 +117,8 @@ contract AzothLens {
         uint256 poolId;
         address cdp;
         uint256 supplied;
-        uint256 pendingFees;
+        uint256 pendingStableFees;
+        uint256 pendingVolatileFees;
     }
 
     struct PositionBreakdown {
@@ -138,6 +139,9 @@ contract AzothLens {
         // Oracle
         uint256 volatilePrice;
         uint256 stablePrice;
+        // Exchange rates
+        uint256 vaultSharePrice; // 1 vault share = X volatile tokens (WAD)
+        uint256 almSharePriceUSD; // 1 ALM share value in USD (WAD)
     }
 
     struct UserPortfolio {
@@ -226,6 +230,18 @@ contract AzothLens {
         data.wide = _positionBreakdown(uniPool, data.overview.almAddress, pos[0][0], pos[0][1], sqrtPriceX96);
         data.base = _positionBreakdown(uniPool, data.overview.almAddress, pos[1][0], pos[1][1], sqrtPriceX96);
         data.limit = _positionBreakdown(uniPool, data.overview.almAddress, pos[2][0], pos[2][1], sqrtPriceX96);
+
+        // Vault share price: 1 share → volatile tokens (WAD precision)
+        if (data.overview.totalShares > 0) {
+            data.vaultSharePrice = (data.overview.totalAssets * 1e18) / data.overview.totalShares;
+        }
+
+        // ALM share price in USD: (total0 * price0 + total1 * price1) / almTotalSupply
+        if (data.overview.almTotalSupply > 0) {
+            uint256 value0USD = (data.overview.almTotal0 * data.volatilePrice) / (10 ** data.overview.volatileDecimals);
+            uint256 value1USD = (data.overview.almTotal1 * data.stablePrice) / (10 ** data.overview.stableDecimals);
+            data.almSharePriceUSD = (value0USD + value1USD) * 1e18 / data.overview.almTotalSupply;
+        }
     }
 
     /// @notice Strategy configuration for a pool's ALM.
@@ -283,7 +299,8 @@ contract AzothLens {
         pos.poolId = poolId;
         pos.cdp = cdpAddr;
         pos.supplied = _suppliedAmount(cdpAddr, user);
-        pos.pendingFees = IArcanum(cdpAddr).pendingFees(user);
+        pos.pendingStableFees = IArcanum(cdpAddr).pendingStableFees(user);
+        pos.pendingVolatileFees = IArcanum(cdpAddr).pendingVolatileFees(user);
     }
 
     /// @notice Full portfolio for a user across all pools (vault + supply positions).

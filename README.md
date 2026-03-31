@@ -32,8 +32,8 @@ Leveraged yield protocol for Uniswap V3. Deposit a single volatile asset (e.g., 
                 └─────┬──────┘   └───────┬───────┘
                       │                  │
                       └───── Fees ───────┘
-                        10% -> Arcanum suppliers
-                        90% -> compounded in Transmuter
+                        10% of both tokens -> Arcanum suppliers
+                        90% of both tokens -> compounded in Transmuter
 ```
 
 | Contract | Layer | Role | Standard |
@@ -66,7 +66,7 @@ uint256 poolId = router.registerPool(address(vault)); // returns 0, 1, 2, …
 | Redeem shares | router for vault ERC-20 shares | `router.redeem(poolId, shares, receiver)` |
 | Withdraw assets | router for vault ERC-20 shares | `router.withdraw(poolId, assets, receiver)` |
 | Withdraw (swap) | router for vault ERC-20 shares | `router.withdrawWithSwap(poolId, shares, slipBps, swapper, debtPayload, residualPayload, receiver)` |
-| Add collateral | router for volatile (WETH) | `router.addCollateral(poolId, amount)` |
+| Add collateral | router for volatile + stable | `router.addCollateral(poolId, volatileAmount, stableAmount)` |
 | Repay debt | router for stable (USDC) | `router.repayDebt(poolId, amount)` |
 
 **Pool admin** (vault owner) controls the swapper whitelist on each vault directly:
@@ -90,14 +90,16 @@ The router is also UUPS upgradeable and holds zero funds at rest — tokens pass
 | `getPoolCount()` | `uint256` | Number of registered pools |
 | `getAllPools()` | `PoolOverview[]` | Overview of every pool in one call |
 | `getPoolOverview(poolId)` | `PoolOverview` | Tokens, TVL, equity, CR, ALM totals, CDP state, liquidation params |
-| `getFullPoolData(poolId)` | `FullPoolData` | Overview + strategy config + oracle prices |
+| `getFullPoolData(poolId)` | `FullPoolData` | Overview + strategy config + oracle prices + position breakdowns + exchange rates |
 | `getStrategyConfig(poolId)` | `StrategyConfig` | Wide/base/limit thresholds, fee split, rebalance period, TWAP config |
 | `getUserPosition(poolId, user)` | `UserPoolPosition` | Shares, equity USD, proportional debt/collateral, redeemable assets |
-| `getSupplierPosition(poolId, user)` | `SupplierPosition` | Supplied amount + pending fee yield |
+| `getSupplierPosition(poolId, user)` | `SupplierPosition` | Supplied amount + pending stable & volatile fee yield |
 | `getUserPortfolio(user)` | `UserPortfolio` | All non-zero vault + supply positions across all pools |
 | `getUserPositions(poolIds, user)` | `UserPoolPosition[]` | Batch vault positions |
 | `getSupplierPositions(poolIds, user)` | `SupplierPosition[]` | Batch supplier positions |
 | `getPoolPrices(poolId)` | `(uint256, uint256)` | Volatile + stable oracle prices (WAD) |
+| `getActiveVaultPositions(user)` | `UserPoolPosition[]` | Only pools where user holds vault shares > 0 |
+| `getActiveCDPPositions(user)` | `SupplierPosition[]` | Only pools where user has supplied stables > 0 |
 
 **Frontend usage (viem):**
 
@@ -105,12 +107,39 @@ The router is also UUPS upgradeable and holds zero funds at rest — tokens pass
 const poolData = await lens.read.getFullPoolData([0n]);
 // poolData.overview.totalEquityUSD    → total vault equity in WAD
 // poolData.overview.collateralRatio   → CR in WAD (e.g. 2e18 = 200%)
+// poolData.overview.claimedFees0      → cumulative WETH fees collected
+// poolData.overview.unclaimedFees0    → pending WETH fees in Uni V3
 // poolData.strategy.cdpFeeShare       → fee split (100_000 = 10%)
 // poolData.volatilePrice              → ETH price in WAD
+// poolData.vaultSharePrice            → 1 vault share = X WETH (WAD)
+// poolData.almSharePriceUSD           → 1 ALM share value in USD (WAD)
+// poolData.wide / .base / .limit      → per-position token breakdowns
 
 const portfolio = await lens.read.getUserPortfolio([userAddress]);
 // portfolio.vaultPositions[0].equityUSD
-// portfolio.supplyPositions[0].pendingFees
+// portfolio.supplyPositions[0].pendingStableFees
+// portfolio.supplyPositions[0].pendingVolatileFees
+```
+
+### Event Indexing (Backend)
+
+Every vault deposit, withdrawal, and swap-withdrawal emits a `PriceSnapshot` event alongside the standard ERC-4626 events. This allows backends to index share prices without additional RPC calls.
+
+```solidity
+event PriceSnapshot(uint256 vaultSharePrice, uint256 almSharePriceUSD);
+// vaultSharePrice  → 1 vault share in volatile tokens (WAD, e.g. 1.05e18 = 1.05 WETH/share)
+// almSharePriceUSD → 1 ALM LP share value in USD (WAD, e.g. 4200e18 = $4,200/share)
+```
+
+```typescript
+// viem example — watch for PriceSnapshot events
+const logs = await publicClient.getLogs({
+  address: vaultAddress,
+  event: parseAbiItem('event PriceSnapshot(uint256 vaultSharePrice, uint256 almSharePriceUSD)'),
+  fromBlock: 'latest',
+});
+// logs[0].args.vaultSharePrice → bigint (WAD)
+// logs[0].args.almSharePriceUSD → bigint (WAD)
 ```
 
 ---
@@ -130,9 +159,10 @@ const portfolio = await lens.read.getUserPortfolio([userAddress]);
 ### Fee Accrual
 
 Transmuter earns Uniswap V3 trading fees on the full leveraged capital. During each rebalance:
-- **90%** of USDC fees are compounded back into positions
-- **10%** of USDC fees sent to Arcanum for stablecoin suppliers (with `notifyFees()` to update the fee accumulator)
-- **100%** of WETH fees are compounded back into positions (Arcanum only handles stablecoins)
+- **90%** of both WETH and USDC fees are compounded back into positions
+- **10%** of both WETH and USDC fees sent to Arcanum for stablecoin suppliers (with `notifyFees()` to update dual fee accumulators)
+
+Suppliers earn yield in both tokens — USDC and WETH — proportional to their share of total supply.
 
 No protocol fees. No hidden charges.
 
@@ -162,10 +192,19 @@ Users maintain their collateral ratio with two functions:
 
 | Function | Effect |
 |----------|--------|
-| `addCollateral(wethAmount, receiver)` | Deposits extra WETH, increases collateral, mints shares to `receiver` |
-| `repayDebt(usdcAmount, receiver)` | Pays down USDC debt directly, mints shares to `receiver` |
+| `addCollateral(wethAmount, usdcAmount, receiver)` | Deposits WETH + USDC as collateral (no borrowing). Increases collateral without increasing debt, pushing CR above 200%. Unused tokens refunded. |
+| `repayDebt(usdcAmount, receiver)` | Pays down USDC debt directly. Collateral unchanged, debt decreases, CR increases. |
 
-Both functions accept a `receiver` address so the router can mint shares directly to the user without intermediate custody.
+Both functions mint vault shares to `receiver` proportional to the USD value added.
+
+**Example — CR improvement:**
+```
+Initial:  $4,000 collateral / $2,000 debt = 200% CR
+After addCollateral(1 WETH + 2000 USDC):
+          $8,000 collateral / $2,000 debt = 400% CR  (no new debt)
+After repayDebt(1000 USDC):
+          $8,000 collateral / $1,000 debt = 800% CR  (debt reduced)
+```
 
 ---
 
@@ -184,7 +223,7 @@ Capital is deployed across three concurrent Uniswap V3 positions:
 **On every deposit/withdraw (vault-only, TWAP-protected):**
 - TWAP deviation check prevents manipulation before any position changes
 - Transmuter removes all liquidity from all 3 positions
-- Collects accrued fees, distributes 10/90 USDC split (WETH fees compounded)
+- Collects accrued fees, distributes 10/90 split on both WETH and USDC fees
 - Re-places all positions at current price with updated balances
 - Every capital flow acts as a passive rebalance
 
@@ -205,7 +244,7 @@ Every rebalance, deposit, and withdraw verifies: `|spotTick - twapTick| <= 500 t
 
 ## Arcanum: Lending Pool
 
-**Supply side:** Stablecoin holders deposit USDC and earn yield from 10% of USDC trading fees. The Transmuter calls `notifyFees()` to update the fee accumulator after each transfer. Only the Transmuter (ALM token) is authorized to call `notifyFees()`.
+**Supply side:** Stablecoin holders deposit USDC and earn yield from 10% of **both** WETH and USDC trading fees. The Transmuter calls `notifyFees(stableFees, volatileFees)` to update dual fee accumulators after each transfer. Suppliers claim both tokens via `claimFees()`. Only the Transmuter (ALM token) is authorized to call `notifyFees()`.
 
 **Borrow side:** Only authorized borrowers (Athanor) can borrow against Transmuter LP collateral.
 
@@ -237,11 +276,31 @@ Oracle is independent of pool price. Pool manipulation does not affect CR calcul
 
 ## Addresses (Arbitrum)
 
+### Protocol Contracts
+
+| Contract | Proxy | Implementation |
+|----------|-------|----------------|
+| Pythia | `0x69730c72b1E6A33e6146F685E4EcFd92F07b53F7` | `0xa0e929a52829C3DF85516f7eDc57B2279936623a` |
+| Transmuter | `0xBA61CEFebE64e67Eda5cB5A505cced0E744583fF` | `0xdd8311dA57C4f3fD5C3ecAA1a0649B854d17dC87` |
+| Arcanum | `0x4db7502e2c31f51Ce3722352939f0aBa023B540C` | `0x6C8Af1A3DDAa858df5b576E07b58d26De6ac7487` |
+| Athanor | `0x4b1F9DB3515704Ff33358D36731fa0F5A76a4739` | `0xfa85aC46007624034271ec722FFbBeA54683Bdc1` |
+| Quintessence | `0x4c4e1CFBfa80A518c89E541FFD8623a011A65Ae3` | `0xc992e09ce8AF5A40c2cB34D9bcf8D6a6c2378291` |
+| AzothLens (immutable) | — | `0x195474E87F2EB7041e30C1DE41C3C8Cdd1711840` |
+
+### External Dependencies
+
 | Contract | Address |
 |----------|---------|
 | Uniswap V3 Pool (WETH/USDC 0.05%) | `0xC6962004f452bE9203591991D15f6b388e09E8D0` |
 | WETH (token0) | `0x82aF49447D8a07e3bd95BD0d56f35241523fBab1` |
 | USDC (token1) | `0xaf88d065e77c8cC2239327C5EDb3A432268e5831` |
+
+### Roles
+
+| Role | Address |
+|------|---------|
+| Owner | `0x87417D0e2EEE919985C0E94903804a5f11Ab81eA` |
+| Keeper | `0x87417D0e2EEE919985C0E94903804a5f11Ab81eA` |
 
 ---
 
@@ -281,22 +340,22 @@ test/
 │   ├── BaseTest.sol            Deploys full stack on Arbitrum fork
 │   └── SwapHelper.sol          Generates real trading volume
 ├── unit/
-│   ├── Transmuter.t.sol        Transmuter unit tests
-│   ├── Arcanum.t.sol           Arcanum unit tests
-│   ├── Athanor.t.sol           Vault unit tests
-│   ├── Pythia.t.sol            Oracle unit tests
-│   ├── Quintessence.t.sol      Router unit tests (16 tests)
-│   ├── FeeFlow.t.sol           Fee generation and 10/90 split
-│   └── AzothLens.t.sol         Lens data aggregation (20 tests)
+│   ├── Transmuter.t.sol        ALM core: deposit, withdraw, rebalance, positions
+│   ├── Arcanum.t.sol           CDP: supply, borrow, repay, collateral, CR
+│   ├── Athanor.t.sol           Vault: deposit, withdraw, addCollateral, repayDebt
+│   ├── Pythia.t.sol            Oracle: feeds, staleness, upgradeability
+│   ├── Quintessence.t.sol      Router: routing, CR management, multi-pool
+│   ├── FeeAccounting.t.sol     Fee accrual, compounding, upgrade safety, profitability
+│   └── AzothLens.t.sol         Lens: pool data, positions, fees, share prices
 ├── integration/
-│   ├── Integration.t.sol       Full lifecycle (11 phases)
-│   ├── Security.t.sol          TWAP, oracle, access control, attacks
-│   ├── RealWorldSimulation.t.sol  14 real-world market simulations
-│   └── ProductionReadiness.t.sol  Production readiness checks
+│   ├── Security.t.sol          TWAP, oracle, access control, donation attacks
+│   ├── PriceScenarios.t.sol    Pool price moves, sell/buy pressure, volatile markets
+│   ├── RealWorldSimulation.t.sol  Multi-cycle simulations, APY, protocol growth
+│   └── ProductionReadiness.t.sol  Value preservation, ERC-4626 accuracy
 └── invariant/
-    ├── ALMExhaustive.t.sol     Share price, dilution, positions
+    ├── ALMExhaustive.t.sol     Share price, dilution, positions, edge cases
     ├── VaultExhaustive.t.sol   Leverage, multi-user, CR management
-    └── CDPExhaustive.t.sol     Liquidation, supplier accounting
+    └── CDPExhaustive.t.sol     Liquidation, supplier accounting, borrow limits
 ```
 
 ### Library Design
@@ -305,7 +364,7 @@ All library functions are `internal` — compiled directly into the calling cont
 
 | Library | Extracted Functions |
 |---------|-------------------|
-| **AthanorLib** | `totalEquityUSD`, `toStableAmount`, `stableToVolatileEquiv/Min`, `sortAmounts`, `unsortAmounts` |
+| **AthanorLib** | `totalEquityUSD`, `toStableAmount`, `stableToVolatileMin`, `sortAmounts`, `unsortAmounts`, `calcRepayShares` |
 | **TransmuterLib** | `calcSharesAndAmounts`, `liquidityForAmounts`, `amountsForLiquidity`, `getAmount0/1`, `floorTick`, `boundTick`, `getTwap` |
 | **ArcanumLib** | `pendingFees`, `newFeeDebt`, `collateralRatio`, `stableToUSD`, `calcSeizeAmount` |
 | **PythiaLib** | `validateAnswer`, `normalizePrice`, `tokenValueUSD` |
@@ -314,7 +373,7 @@ All library functions are `internal` — compiled directly into the calling cont
 
 ## Testing
 
-All 138+ tests run against an **Arbitrum mainnet fork** pinned at block `445441371`. Tests verify end-to-end protocol mechanics including fee distribution, share price volatility, rebalancing, router routing, and security properties.
+All 164 tests run against an **Arbitrum mainnet fork** pinned at block `445441371`. Tests verify end-to-end protocol mechanics including fee distribution, share price volatility, rebalancing, router routing, price scenarios, and security properties.
 
 ### Setup
 
@@ -351,24 +410,24 @@ source .env && forge test --match-test test_depositAndWithdraw -vvv
 source .env && forge test --gas-report
 ```
 
-### 138+ Tests Across 14 Suites
+### 164 Tests Across 14 Suites
 
 | Suite | Tests | Coverage |
 |-------|-------|----------|
-| **unit/Pythia.t.sol** | 6 | Chainlink feeds, staleness validation, deviation checks, decimals |
-| **unit/Athanor.t.sol** | 6 | Single-asset deposits, withdrawals, share tracking, multi-user flows |
-| **unit/Transmuter.t.sol** | 7 | Liquidity deployment, passive/active rebalancing, position accuracy |
-| **unit/Arcanum.t.sol** | 7 | Lending operations, collateral ratios, supplier accounting, CR safety |
-| **unit/Quintessence.t.sol** | 16 | Pool registration, routing, deactivation, multi-pool, CR management via router |
-| **unit/FeeFlow.t.sol** | 5 | Fee generation, 10/90 USDC split, supplier APY |
-| **unit/AzothLens.t.sol** | 20 | Pool overview, strategy config, user/supplier positions, portfolio, prices |
-| **integration/Integration.t.sol** | 1 | Full lifecycle (11-phase end-to-end flow) |
-| **integration/Security.t.sol** | 17 | Reentrancy guards, oracle manipulation, TWAP on deposits, access control |
-| **integration/RealWorldSimulation.t.sol** | 20 | Real-world market simulations, protocol growth |
-| **integration/ProductionReadiness.t.sol** | 10 | Production readiness checks |
-| **invariant/ALMExhaustive.t.sol** | 10 | Share price, dilution, positions, edge cases |
-| **invariant/VaultExhaustive.t.sol** | 11 | Leverage, multi-user, CR management |
-| **invariant/CDPExhaustive.t.sol** | 12 | Liquidation, supplier accounting, borrow limits |
+| **unit/Pythia.t.sol** | 6 | Chainlink feeds, staleness, upgradeability |
+| **unit/Athanor.t.sol** | 12 | Deposit, withdraw, addCollateral (CR > 200%), repayDebt (CR > 200%), combined CR management |
+| **unit/Transmuter.t.sol** | 7 | Deposit, withdraw, rebalance, positions, access control |
+| **unit/Arcanum.t.sol** | 10 | Supply, borrow, repay, collateral, CR formula, withdrawal blocking |
+| **unit/Quintessence.t.sol** | 16 | Pool registration, routing, deactivation, CR management, multi-pool |
+| **unit/FeeAccounting.t.sol** | 12 | Unclaimed fees, CDP fee split, compounding, profitability, upgrade safety |
+| **unit/AzothLens.t.sol** | 26 | Pool data, positions, fees, share price monotonic increase, portfolio |
+| **integration/Security.t.sol** | 15 | TWAP protection, oracle independence, access control, donation attacks |
+| **integration/PriceScenarios.t.sol** | 10 | Sell/buy pressure, volatile markets, fees + price drop, position re-centering |
+| **integration/RealWorldSimulation.t.sol** | 9 | Multi-cycle fee accrual, APY, protocol growth, fairness |
+| **integration/ProductionReadiness.t.sol** | 8 | Value preservation, clean state, ERC-4626 preview accuracy |
+| **invariant/ALMExhaustive.t.sol** | 10 | Share price integrity, dilution, proportional withdrawal, edge cases |
+| **invariant/VaultExhaustive.t.sol** | 11 | Leverage ratio, multi-user ordering, CR management, edge cases |
+| **invariant/CDPExhaustive.t.sol** | 12 | Liquidation flow, supplier accounting, borrow limits, access control |
 
 ### Key Test Scenarios
 
@@ -423,14 +482,16 @@ test_multipleDepositors_fairWithdrawal()
 
 ### Verified Protocol Properties
 
-- **Fee Distribution**: Arcanum consistently receives 10% ± 0.1% of total fees
-- **Capital Utilization**: >99.5% of vault capital deployed in Uniswap positions
+- **Fee Distribution**: Arcanum consistently receives 10% of both WETH and USDC fees
+- **Capital Utilization**: >90% of vault capital deployed in Uniswap positions
 - **Leverage Ratio**: Maintains ~200% CR at entry, scales with market price
+- **CR Management**: `addCollateral` pushes CR above 200% (no borrowing); `repayDebt` further increases CR; both verified with formula checks
 - **Oracle Independence**: Pool price manipulation does not affect CR calculations
 - **Fairness**: Early depositors outperform later depositors (share price compounds)
 - **Position Accuracy**: Wide/Base/Limit allocations match expected ratios
 - **Reentrancy Safety**: All state updates before external calls
 - **Sandwich Resistance**: Rebalancing via limit orders, not user-initiated swaps
+- **Price Resilience**: Fees cushion losses during ETH price drops; protocol remains solvent under stress
 
 ---
 
@@ -442,6 +503,7 @@ Fees accumulate in Uniswap V3 positions during trading:
 - WETH/USDC 0.05% fee tier means traders pay 0.05% on each swap
 - Liquidity providers (Transmuter positions) collect proportional fees based on % of liquidity
 - Fees are **unclaimed** until explicitly collected during rebalance
+- `getTotalAmounts()` discounts unclaimed fees by the CDP fee share (e.g. counts only 90% when `cdpFeeShare` = 10%), so share prices reflect the true LP-redeemable value rather than the gross fee amount
 
 ### Fee Collection Flow
 
@@ -449,9 +511,10 @@ Fees accumulate in Uniswap V3 positions during trading:
 1. Rebalance triggered (manual call by keeper/owner)
 2. Remove all three positions (Wide, Base, Limit)
 3. Collect all accumulated fees from Uniswap
-4. Fee distribution:
-   - USDC fees: 10% transferred to Arcanum + notifyFees() called, 90% compounded
-   - WETH fees: 100% compounded back into positions (Arcanum only handles stables)
+4. Fee distribution (both tokens):
+   - WETH fees: 10% transferred to Arcanum, 90% compounded
+   - USDC fees: 10% transferred to Arcanum, 90% compounded
+   - notifyFees(stableFees, volatileFees) updates dual accumulators
 5. Re-place all positions at current tick with combined balances
 ```
 
@@ -467,33 +530,37 @@ T=0 Entry:
 
 T=7 days, $10,000 trading volume:
 - Fees earned: ~$5 (0.05% of volume, split across WETH + USDC)
-- USDC fee split: 90% compounded, 10% to Arcanum suppliers via notifyFees()
-- WETH fees: 100% compounded back into positions
+- Both token fees: 90% compounded, 10% to Arcanum suppliers
+- Suppliers earn both WETH and USDC proportionally
 - New LP tokens minted: 1.0015 (slightly more due to compounding)
 - New vault share price: 1.0015 (value per share increased)
 
 T=30 days:
 - Cumulative fees: ~$20
-- Fee split: $18 to Transmuter, $2 to Arcanum
+- Fee split: $18 to Transmuter, $2 to Arcanum (in both tokens)
 - Share price: 1.006+ (compounding accelerates growth)
 ```
 
 ### APY Calculation
 
-For stablecoin suppliers in Arcanum:
+For stablecoin suppliers in Arcanum (earning both tokens):
 
 ```
-APY = (USDC Fees × 10% / Total Supplied USDC) × (365 / days_elapsed)
+USDC APY = (USDC Fees × 10% / Total Supplied USDC) × (365 / days_elapsed)
+WETH APY = (WETH Fees × 10% × ETH Price / Total Supplied USDC) × (365 / days_elapsed)
+Total APY = USDC APY + WETH APY
 
 Example:
-- Total USDC fees collected: $10,000
-- Arcanum allocation: 10% = $1,000
+- Total USDC fees collected: $10,000 → Arcanum: $1,000
+- Total WETH fees collected: 0.5 ETH ($1,085) → Arcanum: $108.50
 - Total USDC supplied: $100,000
 - Days elapsed: 30
-- APY = ($1,000 / $100,000) × (365 / 30) = 12.17% APY
+- USDC APY = ($1,000 / $100,000) × (365 / 30) = 12.17%
+- WETH APY = ($108.50 / $100,000) × (365 / 30) = 1.32%
+- Total APY = 13.49%
 ```
 
-Suppliers can claim their proportional fee share anytime.
+Suppliers can claim their proportional fee share (both USDC and WETH) anytime via `claimFees()`.
 
 ---
 
@@ -649,8 +716,8 @@ Keeper → Transmuter.rebalancePassive() OR rebalanceActive()
   │   ├─ Burn liquidity (remove from pool)
   │   ├─ Collect fees
   │   └─ Receive WETH + USDC + fees
-  ├─ Calculate 10/90 USDC fee split (WETH fees 100% compounded)
-  ├─ Transmuter → Arcanum: safeTransfer(10% USDC) + notifyFees()
+  ├─ Calculate 10/90 fee split on both WETH and USDC fees
+  ├─ Transmuter → Arcanum: safeTransfer(10% WETH + 10% USDC) + notifyFees(stableFees, volatileFees)
   ├─ Redeploy remaining tokens across positions
   └─ Update position state and timestamp
 ```
@@ -694,10 +761,16 @@ forge fmt        # Format
 | **Swap Output Manipulation** | Oracle-enforced minimum outputs + balance snapshots | `Athanor.withdrawWithSwap()` |
 | **Allowance Exploit** | Allowance set to 0 after every external swap call | `forceApprove(swapper, 0)` |
 | **Swapper targeting protocol** | Swapper cannot be vault, Transmuter, or Arcanum address | `withdrawWithSwap()` validation |
-| **Fee accumulator manipulation** | `notifyFees()` restricted to ALM token only | `Arcanum.notifyFees()` |
-| **Vault↔ALM slippage** | Oracle-based 2% minimum amounts on all ALM deposit/withdraw calls | `Athanor._deposit()`, `Athanor._withdraw()` |
-| **Stuck tokens** | `sweepToken()` for recovering non-protocol tokens from Arcanum | `Arcanum.sweepToken()` |
+| **Fee accumulator manipulation** | `notifyFees()` restricted to ALM token only + `nonReentrant` | `Arcanum.notifyFees()` |
+| **Fee arithmetic underflow** | Rearranged arithmetic: `balance + totalBorrowed - totalSupplied` avoids intermediate underflow | `Arcanum._claimFees()` |
+| **Dust debt accumulation** | Auto-repay uncollateralized dust debt from idle stables during CR enforcement | `Athanor._enforceHealthyCR()` |
+| **Liquidation deadlock** | Partial liquidations accepted if CR improves, preventing deadlock on deeply underwater positions | `Arcanum.liquidate()` |
+| **Vault↔ALM slippage** | Oracle-based minimum amounts on ALM deposit/withdraw calls | `Athanor._deposit()`, `Athanor._withdraw()` |
+| **Router fund loss** | Delta-based refunds and excess return on all router operations | `Quintessence.repayDebt()`, `addCollateral()` |
+| **Stuck tokens** | `sweepToken()` for recovering non-protocol tokens (blocks stable, volatile, ALM) | `Arcanum.sweepToken()` |
 | **Swap payload reuse** | Separate payloads for each swap direction in `withdrawWithSwap` | `debtCoverPayload` + `residualSwapPayload` |
+| **Precision loss** | `FullMath.mulDiv` and `Math.mulDiv` for overflow-safe single-step division | `TransmuterLib`, `ArcanumLib` |
+| **Ownership transfer safety** | Two-step ownership transfer with `OwnershipTransferStarted` event for off-chain monitoring | `Transmuter.transferOwnership()` |
 
 ### Contract Patterns
 
@@ -721,7 +794,7 @@ modifier onlyVault() { require(msg.sender == address(vault)); _; }       // ALM 
 modifier onlyKeeper() { require(msg.sender == keeper); _; }              // rebalance
 modifier nonReentrant() { /* OpenZeppelin transient storage pattern */ }  // all state-changing fns
 // notifyFees(): restricted to almToken address
-// sweepToken(): restricted to owner, cannot sweep stableAsset or almToken
+// sweepToken(): restricted to owner, cannot sweep stableAsset, volatileAsset, or almToken
 ```
 
 ### Assumptions & Limitations
@@ -801,7 +874,8 @@ forge script script/Deploy.s.sol --rpc-url $ARB_RPC_URL --private-key $OWNER_PKE
 2. **Initialize Proxy**: Call `initialize()` on each proxy to set initial owner/keeper
 3. **Test on Testnet First**: Deploy on Arbitrum Goerli before mainnet
 4. **Whitelist Borrower**: Add Athanor address to Arcanum authorized borrowers
-5. **Configure Keeper**: Set keeper address for automated rebalancing
+5. **Set Volatile Asset**: Call `cdp.setVolatileAsset(WETH)` to enable dual-token fee distribution
+6. **Configure Keeper**: Set keeper address for automated rebalancing
 6. **Whitelist DEX Aggregators**: Add trusted swapper addresses for `withdrawWithSwap`:
    ```bash
    # Example: whitelist 1inch, 0x, and Odos on Arbitrum

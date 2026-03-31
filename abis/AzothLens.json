@@ -1,0 +1,1302 @@
+[
+  {
+    "type": "constructor",
+    "inputs": [
+      {
+        "name": "_quintessence",
+        "type": "address",
+        "internalType": "address"
+      }
+    ],
+    "stateMutability": "nonpayable"
+  },
+  {
+    "type": "function",
+    "name": "getActiveCDPPositions",
+    "inputs": [
+      {
+        "name": "user",
+        "type": "address",
+        "internalType": "address"
+      }
+    ],
+    "outputs": [
+      {
+        "name": "positions",
+        "type": "tuple[]",
+        "internalType": "struct AzothLens.SupplierPosition[]",
+        "components": [
+          {
+            "name": "poolId",
+            "type": "uint256",
+            "internalType": "uint256"
+          },
+          {
+            "name": "cdp",
+            "type": "address",
+            "internalType": "address"
+          },
+          {
+            "name": "supplied",
+            "type": "uint256",
+            "internalType": "uint256"
+          },
+          {
+            "name": "pendingFees",
+            "type": "uint256",
+            "internalType": "uint256"
+          }
+        ]
+      }
+    ],
+    "stateMutability": "view"
+  },
+  {
+    "type": "function",
+    "name": "getActiveVaultPositions",
+    "inputs": [
+      {
+        "name": "user",
+        "type": "address",
+        "internalType": "address"
+      }
+    ],
+    "outputs": [
+      {
+        "name": "positions",
+        "type": "tuple[]",
+        "internalType": "struct AzothLens.UserPoolPosition[]",
+        "components": [
+          {
+            "name": "poolId",
+            "type": "uint256",
+            "internalType": "uint256"
+          },
+          {
+            "name": "vault",
+            "type": "address",
+            "internalType": "address"
+          },
+          {
+            "name": "volatileSymbol",
+            "type": "string",
+            "internalType": "string"
+          },
+          {
+            "name": "shares",
+            "type": "uint256",
+            "internalType": "uint256"
+          },
+          {
+            "name": "equityUSD",
+            "type": "uint256",
+            "internalType": "uint256"
+          },
+          {
+            "name": "proportionalDebt",
+            "type": "uint256",
+            "internalType": "uint256"
+          },
+          {
+            "name": "proportionalCollateral",
+            "type": "uint256",
+            "internalType": "uint256"
+          },
+          {
+            "name": "redeemableAssets",
+            "type": "uint256",
+            "internalType": "uint256"
+          }
+        ]
+      }
+    ],
+    "stateMutability": "view"
+  },
+  {
+    "type": "function",
+    "name": "getAllPools",
+    "inputs": [],
+    "outputs": [
+      {
+        "name": "pools",
+        "type": "tuple[]",
+        "internalType": "struct AzothLens.PoolOverview[]",
+        "components": [
+          {
+            "name": "poolId",
+            "type": "uint256",
+            "internalType": "uint256"
+          },
+          {
+            "name": "active",
+            "type": "bool",
+            "internalType": "bool"
+          },
+          {
+            "name": "vault",
+            "type": "address",
+            "internalType": "address"
+          },
+          {
+            "name": "volatileAsset",
+            "type": "address",
+            "internalType": "address"
+          },
+          {
+            "name": "stableAsset",
+            "type": "address",
+            "internalType": "address"
+          },
+          {
+            "name": "volatileSymbol",
+            "type": "string",
+            "internalType": "string"
+          },
+          {
+            "name": "stableSymbol",
+            "type": "string",
+            "internalType": "string"
+          },
+          {
+            "name": "volatileDecimals",
+            "type": "uint8",
+            "internalType": "uint8"
+          },
+          {
+            "name": "stableDecimals",
+            "type": "uint8",
+            "internalType": "uint8"
+          },
+          {
+            "name": "totalAssets",
+            "type": "uint256",
+            "internalType": "uint256"
+          },
+          {
+            "name": "totalShares",
+            "type": "uint256",
+            "internalType": "uint256"
+          },
+          {
+            "name": "totalEquityUSD",
+            "type": "uint256",
+            "internalType": "uint256"
+          },
+          {
+            "name": "collateralRatio",
+            "type": "uint256",
+            "internalType": "uint256"
+          },
+          {
+            "name": "maxDeposit",
+            "type": "uint256",
+            "internalType": "uint256"
+          },
+          {
+            "name": "almAddress",
+            "type": "address",
+            "internalType": "address"
+          },
+          {
+            "name": "uniPool",
+            "type": "address",
+            "internalType": "address"
+          },
+          {
+            "name": "poolFee",
+            "type": "uint24",
+            "internalType": "uint24"
+          },
+          {
+            "name": "almTotalSupply",
+            "type": "uint256",
+            "internalType": "uint256"
+          },
+          {
+            "name": "almTotal0",
+            "type": "uint256",
+            "internalType": "uint256"
+          },
+          {
+            "name": "almTotal1",
+            "type": "uint256",
+            "internalType": "uint256"
+          },
+          {
+            "name": "positions",
+            "type": "int24[2][3]",
+            "internalType": "int24[2][3]"
+          },
+          {
+            "name": "claimedFees0",
+            "type": "uint256",
+            "internalType": "uint256"
+          },
+          {
+            "name": "claimedFees1",
+            "type": "uint256",
+            "internalType": "uint256"
+          },
+          {
+            "name": "unclaimedFees0",
+            "type": "uint256",
+            "internalType": "uint256"
+          },
+          {
+            "name": "unclaimedFees1",
+            "type": "uint256",
+            "internalType": "uint256"
+          },
+          {
+            "name": "cdpAddress",
+            "type": "address",
+            "internalType": "address"
+          },
+          {
+            "name": "totalSupplied",
+            "type": "uint256",
+            "internalType": "uint256"
+          },
+          {
+            "name": "totalBorrowed",
+            "type": "uint256",
+            "internalType": "uint256"
+          },
+          {
+            "name": "availableLiquidity",
+            "type": "uint256",
+            "internalType": "uint256"
+          },
+          {
+            "name": "liquidationCR",
+            "type": "uint256",
+            "internalType": "uint256"
+          },
+          {
+            "name": "liquidationBonus",
+            "type": "uint256",
+            "internalType": "uint256"
+          }
+        ]
+      }
+    ],
+    "stateMutability": "view"
+  },
+  {
+    "type": "function",
+    "name": "getFullPoolData",
+    "inputs": [
+      {
+        "name": "poolId",
+        "type": "uint256",
+        "internalType": "uint256"
+      }
+    ],
+    "outputs": [
+      {
+        "name": "data",
+        "type": "tuple",
+        "internalType": "struct AzothLens.FullPoolData",
+        "components": [
+          {
+            "name": "overview",
+            "type": "tuple",
+            "internalType": "struct AzothLens.PoolOverview",
+            "components": [
+              {
+                "name": "poolId",
+                "type": "uint256",
+                "internalType": "uint256"
+              },
+              {
+                "name": "active",
+                "type": "bool",
+                "internalType": "bool"
+              },
+              {
+                "name": "vault",
+                "type": "address",
+                "internalType": "address"
+              },
+              {
+                "name": "volatileAsset",
+                "type": "address",
+                "internalType": "address"
+              },
+              {
+                "name": "stableAsset",
+                "type": "address",
+                "internalType": "address"
+              },
+              {
+                "name": "volatileSymbol",
+                "type": "string",
+                "internalType": "string"
+              },
+              {
+                "name": "stableSymbol",
+                "type": "string",
+                "internalType": "string"
+              },
+              {
+                "name": "volatileDecimals",
+                "type": "uint8",
+                "internalType": "uint8"
+              },
+              {
+                "name": "stableDecimals",
+                "type": "uint8",
+                "internalType": "uint8"
+              },
+              {
+                "name": "totalAssets",
+                "type": "uint256",
+                "internalType": "uint256"
+              },
+              {
+                "name": "totalShares",
+                "type": "uint256",
+                "internalType": "uint256"
+              },
+              {
+                "name": "totalEquityUSD",
+                "type": "uint256",
+                "internalType": "uint256"
+              },
+              {
+                "name": "collateralRatio",
+                "type": "uint256",
+                "internalType": "uint256"
+              },
+              {
+                "name": "maxDeposit",
+                "type": "uint256",
+                "internalType": "uint256"
+              },
+              {
+                "name": "almAddress",
+                "type": "address",
+                "internalType": "address"
+              },
+              {
+                "name": "uniPool",
+                "type": "address",
+                "internalType": "address"
+              },
+              {
+                "name": "poolFee",
+                "type": "uint24",
+                "internalType": "uint24"
+              },
+              {
+                "name": "almTotalSupply",
+                "type": "uint256",
+                "internalType": "uint256"
+              },
+              {
+                "name": "almTotal0",
+                "type": "uint256",
+                "internalType": "uint256"
+              },
+              {
+                "name": "almTotal1",
+                "type": "uint256",
+                "internalType": "uint256"
+              },
+              {
+                "name": "positions",
+                "type": "int24[2][3]",
+                "internalType": "int24[2][3]"
+              },
+              {
+                "name": "claimedFees0",
+                "type": "uint256",
+                "internalType": "uint256"
+              },
+              {
+                "name": "claimedFees1",
+                "type": "uint256",
+                "internalType": "uint256"
+              },
+              {
+                "name": "unclaimedFees0",
+                "type": "uint256",
+                "internalType": "uint256"
+              },
+              {
+                "name": "unclaimedFees1",
+                "type": "uint256",
+                "internalType": "uint256"
+              },
+              {
+                "name": "cdpAddress",
+                "type": "address",
+                "internalType": "address"
+              },
+              {
+                "name": "totalSupplied",
+                "type": "uint256",
+                "internalType": "uint256"
+              },
+              {
+                "name": "totalBorrowed",
+                "type": "uint256",
+                "internalType": "uint256"
+              },
+              {
+                "name": "availableLiquidity",
+                "type": "uint256",
+                "internalType": "uint256"
+              },
+              {
+                "name": "liquidationCR",
+                "type": "uint256",
+                "internalType": "uint256"
+              },
+              {
+                "name": "liquidationBonus",
+                "type": "uint256",
+                "internalType": "uint256"
+              }
+            ]
+          },
+          {
+            "name": "strategy",
+            "type": "tuple",
+            "internalType": "struct AzothLens.StrategyConfig",
+            "components": [
+              {
+                "name": "wideLowerThreshold",
+                "type": "int24",
+                "internalType": "int24"
+              },
+              {
+                "name": "wideUpperThreshold",
+                "type": "int24",
+                "internalType": "int24"
+              },
+              {
+                "name": "baseLowerThreshold",
+                "type": "int24",
+                "internalType": "int24"
+              },
+              {
+                "name": "baseUpperThreshold",
+                "type": "int24",
+                "internalType": "int24"
+              },
+              {
+                "name": "limitLowerThreshold",
+                "type": "int24",
+                "internalType": "int24"
+              },
+              {
+                "name": "limitUpperThreshold",
+                "type": "int24",
+                "internalType": "int24"
+              },
+              {
+                "name": "wideRangeWeight",
+                "type": "uint24",
+                "internalType": "uint24"
+              },
+              {
+                "name": "cdpFeeShare",
+                "type": "uint24",
+                "internalType": "uint24"
+              },
+              {
+                "name": "rebalancePeriod",
+                "type": "uint32",
+                "internalType": "uint32"
+              },
+              {
+                "name": "maxTwapDeviation",
+                "type": "int24",
+                "internalType": "int24"
+              },
+              {
+                "name": "twapDuration",
+                "type": "uint32",
+                "internalType": "uint32"
+              },
+              {
+                "name": "maxTotalSupply",
+                "type": "uint256",
+                "internalType": "uint256"
+              },
+              {
+                "name": "lastTick",
+                "type": "int24",
+                "internalType": "int24"
+              },
+              {
+                "name": "lastRebalanceTimestamp",
+                "type": "uint40",
+                "internalType": "uint40"
+              }
+            ]
+          },
+          {
+            "name": "wide",
+            "type": "tuple",
+            "internalType": "struct AzothLens.PositionBreakdown",
+            "components": [
+              {
+                "name": "tickLower",
+                "type": "int24",
+                "internalType": "int24"
+              },
+              {
+                "name": "tickUpper",
+                "type": "int24",
+                "internalType": "int24"
+              },
+              {
+                "name": "liquidity",
+                "type": "uint128",
+                "internalType": "uint128"
+              },
+              {
+                "name": "amount0",
+                "type": "uint256",
+                "internalType": "uint256"
+              },
+              {
+                "name": "amount1",
+                "type": "uint256",
+                "internalType": "uint256"
+              }
+            ]
+          },
+          {
+            "name": "base",
+            "type": "tuple",
+            "internalType": "struct AzothLens.PositionBreakdown",
+            "components": [
+              {
+                "name": "tickLower",
+                "type": "int24",
+                "internalType": "int24"
+              },
+              {
+                "name": "tickUpper",
+                "type": "int24",
+                "internalType": "int24"
+              },
+              {
+                "name": "liquidity",
+                "type": "uint128",
+                "internalType": "uint128"
+              },
+              {
+                "name": "amount0",
+                "type": "uint256",
+                "internalType": "uint256"
+              },
+              {
+                "name": "amount1",
+                "type": "uint256",
+                "internalType": "uint256"
+              }
+            ]
+          },
+          {
+            "name": "limit",
+            "type": "tuple",
+            "internalType": "struct AzothLens.PositionBreakdown",
+            "components": [
+              {
+                "name": "tickLower",
+                "type": "int24",
+                "internalType": "int24"
+              },
+              {
+                "name": "tickUpper",
+                "type": "int24",
+                "internalType": "int24"
+              },
+              {
+                "name": "liquidity",
+                "type": "uint128",
+                "internalType": "uint128"
+              },
+              {
+                "name": "amount0",
+                "type": "uint256",
+                "internalType": "uint256"
+              },
+              {
+                "name": "amount1",
+                "type": "uint256",
+                "internalType": "uint256"
+              }
+            ]
+          },
+          {
+            "name": "volatilePrice",
+            "type": "uint256",
+            "internalType": "uint256"
+          },
+          {
+            "name": "stablePrice",
+            "type": "uint256",
+            "internalType": "uint256"
+          },
+          {
+            "name": "vaultSharePrice",
+            "type": "uint256",
+            "internalType": "uint256"
+          },
+          {
+            "name": "almSharePriceUSD",
+            "type": "uint256",
+            "internalType": "uint256"
+          }
+        ]
+      }
+    ],
+    "stateMutability": "view"
+  },
+  {
+    "type": "function",
+    "name": "getPoolCount",
+    "inputs": [],
+    "outputs": [
+      {
+        "name": "",
+        "type": "uint256",
+        "internalType": "uint256"
+      }
+    ],
+    "stateMutability": "view"
+  },
+  {
+    "type": "function",
+    "name": "getPoolOverview",
+    "inputs": [
+      {
+        "name": "poolId",
+        "type": "uint256",
+        "internalType": "uint256"
+      }
+    ],
+    "outputs": [
+      {
+        "name": "o",
+        "type": "tuple",
+        "internalType": "struct AzothLens.PoolOverview",
+        "components": [
+          {
+            "name": "poolId",
+            "type": "uint256",
+            "internalType": "uint256"
+          },
+          {
+            "name": "active",
+            "type": "bool",
+            "internalType": "bool"
+          },
+          {
+            "name": "vault",
+            "type": "address",
+            "internalType": "address"
+          },
+          {
+            "name": "volatileAsset",
+            "type": "address",
+            "internalType": "address"
+          },
+          {
+            "name": "stableAsset",
+            "type": "address",
+            "internalType": "address"
+          },
+          {
+            "name": "volatileSymbol",
+            "type": "string",
+            "internalType": "string"
+          },
+          {
+            "name": "stableSymbol",
+            "type": "string",
+            "internalType": "string"
+          },
+          {
+            "name": "volatileDecimals",
+            "type": "uint8",
+            "internalType": "uint8"
+          },
+          {
+            "name": "stableDecimals",
+            "type": "uint8",
+            "internalType": "uint8"
+          },
+          {
+            "name": "totalAssets",
+            "type": "uint256",
+            "internalType": "uint256"
+          },
+          {
+            "name": "totalShares",
+            "type": "uint256",
+            "internalType": "uint256"
+          },
+          {
+            "name": "totalEquityUSD",
+            "type": "uint256",
+            "internalType": "uint256"
+          },
+          {
+            "name": "collateralRatio",
+            "type": "uint256",
+            "internalType": "uint256"
+          },
+          {
+            "name": "maxDeposit",
+            "type": "uint256",
+            "internalType": "uint256"
+          },
+          {
+            "name": "almAddress",
+            "type": "address",
+            "internalType": "address"
+          },
+          {
+            "name": "uniPool",
+            "type": "address",
+            "internalType": "address"
+          },
+          {
+            "name": "poolFee",
+            "type": "uint24",
+            "internalType": "uint24"
+          },
+          {
+            "name": "almTotalSupply",
+            "type": "uint256",
+            "internalType": "uint256"
+          },
+          {
+            "name": "almTotal0",
+            "type": "uint256",
+            "internalType": "uint256"
+          },
+          {
+            "name": "almTotal1",
+            "type": "uint256",
+            "internalType": "uint256"
+          },
+          {
+            "name": "positions",
+            "type": "int24[2][3]",
+            "internalType": "int24[2][3]"
+          },
+          {
+            "name": "claimedFees0",
+            "type": "uint256",
+            "internalType": "uint256"
+          },
+          {
+            "name": "claimedFees1",
+            "type": "uint256",
+            "internalType": "uint256"
+          },
+          {
+            "name": "unclaimedFees0",
+            "type": "uint256",
+            "internalType": "uint256"
+          },
+          {
+            "name": "unclaimedFees1",
+            "type": "uint256",
+            "internalType": "uint256"
+          },
+          {
+            "name": "cdpAddress",
+            "type": "address",
+            "internalType": "address"
+          },
+          {
+            "name": "totalSupplied",
+            "type": "uint256",
+            "internalType": "uint256"
+          },
+          {
+            "name": "totalBorrowed",
+            "type": "uint256",
+            "internalType": "uint256"
+          },
+          {
+            "name": "availableLiquidity",
+            "type": "uint256",
+            "internalType": "uint256"
+          },
+          {
+            "name": "liquidationCR",
+            "type": "uint256",
+            "internalType": "uint256"
+          },
+          {
+            "name": "liquidationBonus",
+            "type": "uint256",
+            "internalType": "uint256"
+          }
+        ]
+      }
+    ],
+    "stateMutability": "view"
+  },
+  {
+    "type": "function",
+    "name": "getPoolPrices",
+    "inputs": [
+      {
+        "name": "poolId",
+        "type": "uint256",
+        "internalType": "uint256"
+      }
+    ],
+    "outputs": [
+      {
+        "name": "volatilePrice",
+        "type": "uint256",
+        "internalType": "uint256"
+      },
+      {
+        "name": "stablePrice",
+        "type": "uint256",
+        "internalType": "uint256"
+      }
+    ],
+    "stateMutability": "view"
+  },
+  {
+    "type": "function",
+    "name": "getStrategyConfig",
+    "inputs": [
+      {
+        "name": "poolId",
+        "type": "uint256",
+        "internalType": "uint256"
+      }
+    ],
+    "outputs": [
+      {
+        "name": "s",
+        "type": "tuple",
+        "internalType": "struct AzothLens.StrategyConfig",
+        "components": [
+          {
+            "name": "wideLowerThreshold",
+            "type": "int24",
+            "internalType": "int24"
+          },
+          {
+            "name": "wideUpperThreshold",
+            "type": "int24",
+            "internalType": "int24"
+          },
+          {
+            "name": "baseLowerThreshold",
+            "type": "int24",
+            "internalType": "int24"
+          },
+          {
+            "name": "baseUpperThreshold",
+            "type": "int24",
+            "internalType": "int24"
+          },
+          {
+            "name": "limitLowerThreshold",
+            "type": "int24",
+            "internalType": "int24"
+          },
+          {
+            "name": "limitUpperThreshold",
+            "type": "int24",
+            "internalType": "int24"
+          },
+          {
+            "name": "wideRangeWeight",
+            "type": "uint24",
+            "internalType": "uint24"
+          },
+          {
+            "name": "cdpFeeShare",
+            "type": "uint24",
+            "internalType": "uint24"
+          },
+          {
+            "name": "rebalancePeriod",
+            "type": "uint32",
+            "internalType": "uint32"
+          },
+          {
+            "name": "maxTwapDeviation",
+            "type": "int24",
+            "internalType": "int24"
+          },
+          {
+            "name": "twapDuration",
+            "type": "uint32",
+            "internalType": "uint32"
+          },
+          {
+            "name": "maxTotalSupply",
+            "type": "uint256",
+            "internalType": "uint256"
+          },
+          {
+            "name": "lastTick",
+            "type": "int24",
+            "internalType": "int24"
+          },
+          {
+            "name": "lastRebalanceTimestamp",
+            "type": "uint40",
+            "internalType": "uint40"
+          }
+        ]
+      }
+    ],
+    "stateMutability": "view"
+  },
+  {
+    "type": "function",
+    "name": "getSupplierPosition",
+    "inputs": [
+      {
+        "name": "poolId",
+        "type": "uint256",
+        "internalType": "uint256"
+      },
+      {
+        "name": "user",
+        "type": "address",
+        "internalType": "address"
+      }
+    ],
+    "outputs": [
+      {
+        "name": "pos",
+        "type": "tuple",
+        "internalType": "struct AzothLens.SupplierPosition",
+        "components": [
+          {
+            "name": "poolId",
+            "type": "uint256",
+            "internalType": "uint256"
+          },
+          {
+            "name": "cdp",
+            "type": "address",
+            "internalType": "address"
+          },
+          {
+            "name": "supplied",
+            "type": "uint256",
+            "internalType": "uint256"
+          },
+          {
+            "name": "pendingFees",
+            "type": "uint256",
+            "internalType": "uint256"
+          }
+        ]
+      }
+    ],
+    "stateMutability": "view"
+  },
+  {
+    "type": "function",
+    "name": "getSupplierPositions",
+    "inputs": [
+      {
+        "name": "poolIds",
+        "type": "uint256[]",
+        "internalType": "uint256[]"
+      },
+      {
+        "name": "user",
+        "type": "address",
+        "internalType": "address"
+      }
+    ],
+    "outputs": [
+      {
+        "name": "positions",
+        "type": "tuple[]",
+        "internalType": "struct AzothLens.SupplierPosition[]",
+        "components": [
+          {
+            "name": "poolId",
+            "type": "uint256",
+            "internalType": "uint256"
+          },
+          {
+            "name": "cdp",
+            "type": "address",
+            "internalType": "address"
+          },
+          {
+            "name": "supplied",
+            "type": "uint256",
+            "internalType": "uint256"
+          },
+          {
+            "name": "pendingFees",
+            "type": "uint256",
+            "internalType": "uint256"
+          }
+        ]
+      }
+    ],
+    "stateMutability": "view"
+  },
+  {
+    "type": "function",
+    "name": "getUserPortfolio",
+    "inputs": [
+      {
+        "name": "user",
+        "type": "address",
+        "internalType": "address"
+      }
+    ],
+    "outputs": [
+      {
+        "name": "portfolio",
+        "type": "tuple",
+        "internalType": "struct AzothLens.UserPortfolio",
+        "components": [
+          {
+            "name": "vaultPositions",
+            "type": "tuple[]",
+            "internalType": "struct AzothLens.UserPoolPosition[]",
+            "components": [
+              {
+                "name": "poolId",
+                "type": "uint256",
+                "internalType": "uint256"
+              },
+              {
+                "name": "vault",
+                "type": "address",
+                "internalType": "address"
+              },
+              {
+                "name": "volatileSymbol",
+                "type": "string",
+                "internalType": "string"
+              },
+              {
+                "name": "shares",
+                "type": "uint256",
+                "internalType": "uint256"
+              },
+              {
+                "name": "equityUSD",
+                "type": "uint256",
+                "internalType": "uint256"
+              },
+              {
+                "name": "proportionalDebt",
+                "type": "uint256",
+                "internalType": "uint256"
+              },
+              {
+                "name": "proportionalCollateral",
+                "type": "uint256",
+                "internalType": "uint256"
+              },
+              {
+                "name": "redeemableAssets",
+                "type": "uint256",
+                "internalType": "uint256"
+              }
+            ]
+          },
+          {
+            "name": "supplyPositions",
+            "type": "tuple[]",
+            "internalType": "struct AzothLens.SupplierPosition[]",
+            "components": [
+              {
+                "name": "poolId",
+                "type": "uint256",
+                "internalType": "uint256"
+              },
+              {
+                "name": "cdp",
+                "type": "address",
+                "internalType": "address"
+              },
+              {
+                "name": "supplied",
+                "type": "uint256",
+                "internalType": "uint256"
+              },
+              {
+                "name": "pendingFees",
+                "type": "uint256",
+                "internalType": "uint256"
+              }
+            ]
+          }
+        ]
+      }
+    ],
+    "stateMutability": "view"
+  },
+  {
+    "type": "function",
+    "name": "getUserPosition",
+    "inputs": [
+      {
+        "name": "poolId",
+        "type": "uint256",
+        "internalType": "uint256"
+      },
+      {
+        "name": "user",
+        "type": "address",
+        "internalType": "address"
+      }
+    ],
+    "outputs": [
+      {
+        "name": "pos",
+        "type": "tuple",
+        "internalType": "struct AzothLens.UserPoolPosition",
+        "components": [
+          {
+            "name": "poolId",
+            "type": "uint256",
+            "internalType": "uint256"
+          },
+          {
+            "name": "vault",
+            "type": "address",
+            "internalType": "address"
+          },
+          {
+            "name": "volatileSymbol",
+            "type": "string",
+            "internalType": "string"
+          },
+          {
+            "name": "shares",
+            "type": "uint256",
+            "internalType": "uint256"
+          },
+          {
+            "name": "equityUSD",
+            "type": "uint256",
+            "internalType": "uint256"
+          },
+          {
+            "name": "proportionalDebt",
+            "type": "uint256",
+            "internalType": "uint256"
+          },
+          {
+            "name": "proportionalCollateral",
+            "type": "uint256",
+            "internalType": "uint256"
+          },
+          {
+            "name": "redeemableAssets",
+            "type": "uint256",
+            "internalType": "uint256"
+          }
+        ]
+      }
+    ],
+    "stateMutability": "view"
+  },
+  {
+    "type": "function",
+    "name": "getUserPositions",
+    "inputs": [
+      {
+        "name": "poolIds",
+        "type": "uint256[]",
+        "internalType": "uint256[]"
+      },
+      {
+        "name": "user",
+        "type": "address",
+        "internalType": "address"
+      }
+    ],
+    "outputs": [
+      {
+        "name": "positions",
+        "type": "tuple[]",
+        "internalType": "struct AzothLens.UserPoolPosition[]",
+        "components": [
+          {
+            "name": "poolId",
+            "type": "uint256",
+            "internalType": "uint256"
+          },
+          {
+            "name": "vault",
+            "type": "address",
+            "internalType": "address"
+          },
+          {
+            "name": "volatileSymbol",
+            "type": "string",
+            "internalType": "string"
+          },
+          {
+            "name": "shares",
+            "type": "uint256",
+            "internalType": "uint256"
+          },
+          {
+            "name": "equityUSD",
+            "type": "uint256",
+            "internalType": "uint256"
+          },
+          {
+            "name": "proportionalDebt",
+            "type": "uint256",
+            "internalType": "uint256"
+          },
+          {
+            "name": "proportionalCollateral",
+            "type": "uint256",
+            "internalType": "uint256"
+          },
+          {
+            "name": "redeemableAssets",
+            "type": "uint256",
+            "internalType": "uint256"
+          }
+        ]
+      }
+    ],
+    "stateMutability": "view"
+  },
+  {
+    "type": "function",
+    "name": "quintessence",
+    "inputs": [],
+    "outputs": [
+      {
+        "name": "",
+        "type": "address",
+        "internalType": "contract IQuintessence"
+      }
+    ],
+    "stateMutability": "view"
+  },
+  {
+    "type": "error",
+    "name": "T",
+    "inputs": []
+  }
+]

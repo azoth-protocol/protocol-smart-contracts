@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: UNLICENSED
 pragma solidity 0.8.26;
 
+import { Math } from "@openzeppelin/contracts/utils/math/Math.sol";
+
 /// @title ArcanumLib
 /// @notice Pure math helpers for Arcanum — fee accrual, collateral-ratio calculations,
 ///         and liquidation sizing. No storage access; callers pass values from state.
@@ -75,11 +77,10 @@ library ArcanumLib {
         uint256 liquidationBonus,
         uint256 bp
     ) internal pure returns (uint256 almSharesToSeize) {
-        // Value the liquidator receives = repaid debt + bonus
-        uint256 seizeValueUSD = debtValueUSD + (debtValueUSD * liquidationBonus) / bp;
-
-        // Convert seize value to proportional ALM shares
-        almSharesToSeize = (seizeValueUSD * totalCollateral) / totalCollValueUSD;
+        // Single-step: seizeValue = debtValueUSD * (bp + bonus) / bp
+        // shares = seizeValue * totalCollateral / totalCollValueUSD
+        // Combined to avoid intermediate precision loss:
+        almSharesToSeize = Math.mulDiv(debtValueUSD * (bp + liquidationBonus), totalCollateral, bp * totalCollValueUSD);
 
         // Never seize more than the borrower actually holds
         if (almSharesToSeize > totalCollateral) almSharesToSeize = totalCollateral;

@@ -43,7 +43,7 @@ interface IQuintessence {
 
     // ─── CR Management ───
 
-    function addCollateral(uint256 poolId, uint256 volatileAmount) external returns (uint256 shares);
+    function addCollateral(uint256 poolId, uint256 volatileAmount, uint256 stableAmount) external returns (uint256 shares);
     function repayDebt(uint256 poolId, uint256 stableAmount) external returns (uint256 shares);
 
     // ─── Views ───

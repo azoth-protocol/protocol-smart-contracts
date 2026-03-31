@@ -49,20 +49,7 @@ library AthanorLib {
     ///         Used to estimate the volatile cost of repaying debt via a swap.
     /// @param stableAmount    Stable tokens in native decimals.
     /// @param stablePrice     Stable-asset price in WAD.
-    /// @param stableDecimals  Stable token decimals.
-    /// @param volatilePrice   Volatile-token price in WAD.
-    /// @param volatileDecimals Volatile token decimals.
-    /// @return equiv          Equivalent volatile amount in native decimals.
-    function stableToVolatileEquiv(uint256 stableAmount, uint256 stablePrice, uint8 stableDecimals, uint256 volatilePrice, uint8 volatileDecimals)
-        external
-        pure
-        returns (uint256 equiv)
-    {
-        uint256 usdValue = (stableAmount * stablePrice) / (10 ** stableDecimals);
-        equiv = (usdValue * (10 ** volatileDecimals)) / volatilePrice;
-    }
-
-    /// @notice Oracle-based minimum volatile output for a stable → volatile swap after slippage.
+    /// @notice Oracle-based minimum volatile output for a stable -> volatile swap after slippage.
     /// @param stableAmount    Stable tokens in native decimals.
     /// @param stablePrice     Stable-asset price in WAD.
     /// @param stableDecimals  Stable token decimals.

@@ -105,24 +105,6 @@ contract Transmuter is ITransmuter, ERC20Upgradeable, PausableUpgradeable, Reent
         $.maxTotalSupply = _maxTotalSupply;
     }
 
-    /// @notice One-shot migration to set asymmetric thresholds. Callable once via upgradeToAndCall.
-    function reinitializeV2(
-        int24 _baseLowerThreshold,
-        int24 _baseUpperThreshold,
-        int24 _wideLowerThreshold,
-        int24 _wideUpperThreshold,
-        int24 _limitLowerThreshold,
-        int24 _limitUpperThreshold
-    ) external reinitializer(2) {
-        ALMStorage storage $ = _getStorage();
-        $.baseLowerThreshold = _baseLowerThreshold;
-        $.baseUpperThreshold = _baseUpperThreshold;
-        $.wideLowerThreshold = _wideLowerThreshold;
-        $.wideUpperThreshold = _wideUpperThreshold;
-        $.limitLowerThreshold = _limitLowerThreshold;
-        $.limitUpperThreshold = _limitUpperThreshold;
-    }
-
     /// @dev Only the owner may authorize an upgrade.
     function _authorizeUpgrade(address) internal view override {
         if (msg.sender != _getStorage().owner) revert AzothErrors.NotOwner();
@@ -409,6 +391,7 @@ contract Transmuter is ITransmuter, ERC20Upgradeable, PausableUpgradeable, Reent
         if (msg.sender != _getStorage().owner) revert AzothErrors.NotOwner();
         if (newOwner == address(0)) revert AzothErrors.ZeroAddress();
         _getStorage().pendingOwner = newOwner;
+        emit OwnershipTransferStarted(_getStorage().owner, newOwner);
     }
 
     /// @notice Accept ownership after being proposed via `transferOwnership`.
@@ -456,6 +439,11 @@ contract Transmuter is ITransmuter, ERC20Upgradeable, PausableUpgradeable, Reent
 
     /// @dev Sum of idle balances plus amounts backing each of the three active positions,
     ///      INCLUDING unclaimed trading fees accrued since the last rebalance.
+    ///      Unclaimed fees are discounted by `cdpFeeShare` because that portion will be
+    ///      forwarded to the CDP on collection — it is not redeemable by LP holders.
+    ///      Without this discount, share prices are systematically overstated, causing
+    ///      new depositors to receive fewer shares than fair value and withdrawers to
+    ///      trigger fee collection that reduces the pool by more than their share price implied.
     function _getTotalAmounts(ALMStorage storage $) internal view returns (uint256 total0, uint256 total1) {
         total0 = $.token0.balanceOf(address(this));
         total1 = $.token1.balanceOf(address(this));
@@ -463,19 +451,38 @@ contract Transmuter is ITransmuter, ERC20Upgradeable, PausableUpgradeable, Reent
         (uint160 sqrtRatioX96,,,,,,) = $.pool.slot0();
         int24[2][3] memory positions = _getPositions($);
         for (uint256 i; i < 3; i++) {
-            (uint128 liq, uint256 fg0, uint256 fg1, uint128 owed0, uint128 owed1) = _position($, positions[i][0], positions[i][1]);
-            if (liq > 0) {
-                // Principal liquidity value
-                (uint256 a0, uint256 a1) = TransmuterLib.amountsForLiquidity(sqrtRatioX96, positions[i][0], positions[i][1], liq, false);
-                total0 += a0;
-                total1 += a1;
-
-                // Unclaimed fees (pending + settled-but-uncollected)
-                (uint256 fee0, uint256 fee1) = TransmuterLib.computeUnclaimedFees($.pool, positions[i][0], positions[i][1], liq, fg0, fg1, owed0, owed1);
-                total0 += fee0;
-                total1 += fee1;
-            }
+            (uint256 pos0, uint256 pos1) = _positionAmounts($, sqrtRatioX96, positions[i][0], positions[i][1]);
+            total0 += pos0;
+            total1 += pos1;
         }
+    }
+
+    /// @dev Compute the total value of a single position: principal + discounted unclaimed fees.
+    ///      Split into principal + fee helpers to stay within EVM stack limits.
+    function _positionAmounts(ALMStorage storage $, uint160 sqrtRatioX96, int24 tickLower, int24 tickUpper)
+        internal
+        view
+        returns (uint256 amt0, uint256 amt1)
+    {
+        (uint128 liq,,,,) = _position($, tickLower, tickUpper);
+        if (liq == 0) return (0, 0);
+
+        (amt0, amt1) = TransmuterLib.amountsForLiquidity(sqrtRatioX96, tickLower, tickUpper, liq, false);
+
+        (uint256 fee0, uint256 fee1) = _discountedFees($, tickLower, tickUpper);
+        amt0 += fee0;
+        amt1 += fee1;
+    }
+
+    /// @dev Compute unclaimed fees for a position, discounted by the CDP fee share.
+    function _discountedFees(ALMStorage storage $, int24 tickLower, int24 tickUpper) internal view returns (uint256 fee0, uint256 fee1) {
+        (uint128 liq, uint256 fg0, uint256 fg1, uint128 owed0, uint128 owed1) = _position($, tickLower, tickUpper);
+        if (liq == 0) return (0, 0);
+
+        (fee0, fee1) = TransmuterLib.computeUnclaimedFees($.pool, tickLower, tickUpper, liq, fg0, fg1, owed0, owed1);
+        uint24 feeShare = $.cdpFeeShare;
+        fee0 -= (fee0 * feeShare) / HUNDRED_PERCENT;
+        fee1 -= (fee1 * feeShare) / HUNDRED_PERCENT;
     }
 
     /// @dev Return the [lower, upper] tick arrays for all three positions.
@@ -504,7 +511,7 @@ contract Transmuter is ITransmuter, ERC20Upgradeable, PausableUpgradeable, Reent
     ///      Returns amounts burned (principal) and fee amounts after CDP split.
     function _burnAndCollect(ALMStorage storage $, int24 tickLower, int24 tickUpper, uint128 liquidity)
         internal
-        returns (uint256 burned0, uint256 burned1, uint128 fees0, uint128 fees1)
+        returns (uint256 burned0, uint256 burned1, uint256 fees0, uint256 fees1)
     {
         if (liquidity > 0) {
             (burned0, burned1) = $.pool.burn(tickLower, tickUpper, liquidity);
@@ -512,22 +519,24 @@ contract Transmuter is ITransmuter, ERC20Upgradeable, PausableUpgradeable, Reent
 
         (uint128 collect0, uint128 collect1) = $.pool.collect(address(this), tickLower, tickUpper, type(uint128).max, type(uint128).max);
 
-        fees0 = collect0 > uint128(burned0) ? uint128(collect0 - burned0) : 0;
-        fees1 = collect1 > uint128(burned1) ? uint128(collect1 - burned1) : 0;
+        // Fix #6: compare in uint256 space to avoid truncation
+        fees0 = uint256(collect0) > burned0 ? uint256(collect0) - burned0 : 0;
+        fees1 = uint256(collect1) > burned1 ? uint256(collect1) - burned1 : 0;
 
         // Accumulate total fees collected
         if (fees0 > 0) $.totalFeesCollected0 += fees0;
         if (fees1 > 0) $.totalFeesCollected1 += fees1;
 
-        // Forward CDP fee share (stables only) and notify the accumulator.
-        // Token0 (WETH) fees stay in the ALM for compounding — Arcanum has no WETH accounting.
-        if (fees1 > 0 && $.cdp != address(0)) {
-            uint128 cdpFees1 = (fees1 * $.cdpFeeShare) / HUNDRED_PERCENT;
-            if (cdpFees1 > 0) {
-                $.token1.safeTransfer($.cdp, cdpFees1);
-                IArcanum($.cdp).notifyFees(cdpFees1);
+        // Fix #5: Forward CDP fee share of BOTH tokens and notify the accumulator.
+        if ((fees0 > 0 || fees1 > 0) && $.cdp != address(0)) {
+            uint256 cdpFees0 = (fees0 * $.cdpFeeShare) / HUNDRED_PERCENT;
+            uint256 cdpFees1 = (fees1 * $.cdpFeeShare) / HUNDRED_PERCENT;
+            if (cdpFees0 > 0) $.token0.safeTransfer($.cdp, cdpFees0);
+            if (cdpFees1 > 0) $.token1.safeTransfer($.cdp, cdpFees1);
+            if (cdpFees0 > 0 || cdpFees1 > 0) {
+                IArcanum($.cdp).notifyFees(cdpFees1, cdpFees0);
             }
-            emit FeesDistributed(0, cdpFees1, fees0, fees1 - cdpFees1);
+            emit FeesDistributed(cdpFees0, cdpFees1, fees0 - cdpFees0, fees1 - cdpFees1);
         }
     }
 
@@ -596,18 +605,7 @@ contract Transmuter is ITransmuter, ERC20Upgradeable, PausableUpgradeable, Reent
             $.limitUpper = askUpper;
         }
 
-        $.lastTimestamp = uint40(block.timestamp);
         $.lastTick = tick;
-    }
-
-    /// @dev Zero-liquidity burn on all positions to force fee accumulation in the pool.
-    ///      Used before reading unclaimed fees.
-    function _pokePositions(ALMStorage storage $) internal {
-        int24[2][3] memory positions = _getPositions($);
-        for (uint256 i; i < 3; i++) {
-            (uint128 liq,,,,) = _position($, positions[i][0], positions[i][1]);
-            if (liq > 0) $.pool.burn(positions[i][0], positions[i][1], 0);
-        }
     }
 
     // ═══════════════════════════════════════════════════════════

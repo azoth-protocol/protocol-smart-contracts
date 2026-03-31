@@ -1,232 +1,295 @@
 // SPDX-License-Identifier: UNLICENSED
 pragma solidity 0.8.26;
 
-import "forge-std/Test.sol";
-import { Athanor } from "../../src/vault/Athanor.sol";
-import { Transmuter } from "../../src/alm/Transmuter.sol";
-import { Arcanum } from "../../src/cdp/Arcanum.sol";
-import { Pythia } from "../../src/oracle/Pythia.sol";
-import { ERC1967Proxy } from "@openzeppelin/contracts/proxy/ERC1967/ERC1967Proxy.sol";
-import { IERC20 } from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
+import "../helpers/BaseTest.sol";
 import { IAthanor } from "../../src/interfaces/IAthanor.sol";
+import { AzothErrors } from "../../src/libraries/AzothErrors.sol";
 
-contract AthanorTest is Test {
-    Athanor vault;
-    Transmuter alm;
-    Arcanum cdp;
-    Pythia oracle;
-
-    address constant POOL = 0xC6962004f452bE9203591991D15f6b388e09E8D0;
-    address constant WETH = 0x82aF49447D8a07e3bd95BD0d56f35241523fBab1;
-    address constant USDC = 0xaf88d065e77c8cC2239327C5EDb3A432268e5831;
-    address constant ETH_USD_FEED = 0xe4dF63Bf89fD868A899F2422B030709FD79Be921;
-    address constant USDC_USD_FEED = 0xe4c892BE702F8e0771122CCaAA0E50BF9639e2Fd;
-    address constant WHALE = 0x489ee077994B6658eAfA855C308275EAd8097C4A;
-
-    address owner = address(this);
-    address user = address(0xCAFE);
-    address supplier = address(0xBEEF);
-
-    function setUp() public {
-        vm.createSelectFork(vm.envString("ARB_RPC_URL"), vm.envUint("FORK_BLOCK_NUMBER"));
-
-        // 1. Oracle
-        oracle = Pythia(address(new ERC1967Proxy(address(new Pythia()), abi.encodeCall(Pythia.initialize, (owner)))));
-        oracle.setOracle(WETH, ETH_USD_FEED, 86400, 18);
-        oracle.setOracle(USDC, USDC_USD_FEED, 86400, 6);
-
-        // 2. ALM
-        alm = Transmuter(
-            address(
-                new ERC1967Proxy(
-                    address(new Transmuter()),
-                    abi.encodeCall(
-                        Transmuter.initialize, (POOL, owner, owner, 2230, 2230, 5300, 5300, 490, 490, 100_000, 100_000, 3600, 500, 600, type(uint256).max)
-                    )
-                )
-            )
-        );
-
-        // 3. CDP
-        cdp = Arcanum(
-            address(new ERC1967Proxy(address(new Arcanum()), abi.encodeCall(Arcanum.initialize, (USDC, address(alm), address(oracle), 6, 1.3e18, owner))))
-        );
-
-        // 4. Vault
-        vault = Athanor(
-            address(
-                new ERC1967Proxy(
-                    address(new Athanor()), abi.encodeCall(Athanor.initialize, (WETH, USDC, address(alm), address(cdp), address(oracle), 6, address(0), owner))
-                )
-            )
-        );
-
-        // Wire references
-        alm.setVault(address(vault));
-        alm.setCDP(address(cdp));
-        cdp.setAuthorizedBorrower(address(vault), true);
-
-        // Seed CDP with USDC liquidity
-        _getUSDC(supplier, 100_000e6);
-        vm.startPrank(supplier);
-        IERC20(USDC).approve(address(cdp), 100_000e6);
-        cdp.supply(100_000e6);
-        vm.stopPrank();
-    }
-
-    function _getWETH(address to, uint256 amount) internal {
-        deal(WETH, to, IERC20(WETH).balanceOf(to) + amount);
-    }
-
-    function _getUSDC(address to, uint256 amount) internal {
-        deal(USDC, to, IERC20(USDC).balanceOf(to) + amount);
-    }
-
+/// @title Athanor (Vault) Unit Tests
+/// @notice Deposit, withdraw, addCollateral, repayDebt, user positions, multi-depositor.
+contract AthanorTest is BaseTest {
     function test_deposit() public {
-        _getWETH(user, 1e18);
+        uint256 shares = _depositAsUser(alice, 1e18);
 
-        vm.startPrank(user);
-        IERC20(WETH).approve(address(vault), 1e18);
-        uint256 shares = vault.deposit(1e18, user);
-        vm.stopPrank();
-
-        assertGt(shares, 0, "Should mint shares");
-        assertEq(vault.balanceOf(user), shares);
-        assertGt(cdp.debtOf(address(vault)), 0, "Vault should have debt");
-        assertGt(cdp.collateralOf(address(vault)), 0, "Vault should have collateral");
+        assertGt(shares, 0.1e18, "Should mint meaningful shares for 1 WETH");
+        assertEq(vault.balanceOf(alice), shares, "Alice balance should equal minted shares");
+        assertGt(cdp.debtOf(address(vault)), 500e6, "Vault should have meaningful debt");
+        assertGt(cdp.collateralOf(address(vault)), 0, "Vault should have collateral posted");
 
         uint256 cr = vault.getCollateralRatio();
-        assertGt(cr, 1.5e18, "CR should be > 150%");
+        assertGt(cr, 1.9e18, "CR should be ~200% (>190%)");
+        assertLt(cr, 2.1e18, "CR should be ~200% (<210%)");
 
-        emit log_named_decimal_uint("Shares minted", shares, 18);
-        emit log_named_decimal_uint("Vault CR", cr, 18);
-        emit log_named_decimal_uint("Vault debt (USDC)", cdp.debtOf(address(vault)), 6);
+        uint256 equity = vault.totalEquityUSD();
+        uint256 ethPrice = oracle.getPrice(WETH);
+        uint256 expectedEquity = (1e18 * ethPrice) / 1e18;
+        // Equity should be close to deposit value (within 2%)
+        assertGe(equity, expectedEquity * 98 / 100, "Equity should be ~1 ETH worth");
+        assertLe(equity, expectedEquity * 102 / 100, "Equity should be ~1 ETH worth");
     }
 
     function test_depositAndWithdraw() public {
-        _getWETH(user, 1e18);
+        uint256 valueInUSD = oracle.getValueUSD(WETH, 1e18);
+        uint256 shares = _depositAsUser(alice, 1e18);
 
-        vm.startPrank(user);
-        IERC20(WETH).approve(address(vault), 1e18);
-        uint256 shares = vault.deposit(1e18, user);
+        vm.prank(alice);
+        vault.redeem(shares, alice, alice);
 
-        uint256 wethBefore = IERC20(WETH).balanceOf(user);
-        uint256 usdcBefore = IERC20(USDC).balanceOf(user);
+        uint256 wethBack = IERC20(WETH).balanceOf(alice);
+        uint256 usdcBack = IERC20(USDC).balanceOf(alice);
+        uint256 valueOutUSD = oracle.getValueUSD(WETH, wethBack) + oracle.getValueUSD(USDC, usdcBack);
 
-        uint256 assets = vault.redeem(shares, user, user);
-        vm.stopPrank();
-
-        uint256 wethAfter = IERC20(WETH).balanceOf(user);
-        uint256 usdcAfter = IERC20(USDC).balanceOf(user);
-
-        emit log_named_decimal_uint("WETH returned", wethAfter - wethBefore, 18);
-        emit log_named_decimal_uint("USDC returned", usdcAfter - usdcBefore, 6);
-        emit log_named_decimal_uint("Assets (volatile)", assets, 18);
-
-        // Should get back most of the WETH (some small rounding loss)
-        assertGt(wethAfter - wethBefore, 0.99e18, "Should get back ~1 WETH");
+        // Should get back >=99% of value (allow 1% for AMM rounding + slippage)
+        assertGe(valueOutUSD, valueInUSD * 99 / 100, "Value loss exceeds 1%");
+        assertLe(valueOutUSD, valueInUSD + 1e18, "Should not create value from nothing");
+        assertGt(wethBack, 0.95e18, "Should get back ~1 WETH");
     }
 
     function test_addCollateral_improvesCR() public {
-        _getWETH(user, 2e18);
-
-        vm.startPrank(user);
-        IERC20(WETH).approve(address(vault), 2e18);
-        vault.deposit(1e18, user);
+        _depositAsUser(alice, 1e18);
 
         uint256 crBefore = vault.getCollateralRatio();
-        emit log_named_decimal_uint("CR before addCollateral", crBefore, 18);
+        uint256 sharesBefore = vault.balanceOf(alice);
 
-        // Add 1 more WETH as collateral (no new debt)
-        vault.addCollateral(1e18, user);
+        // Add both WETH + USDC as collateral (no borrowing)
+        deal(WETH, alice, 1e18);
+        deal(USDC, alice, 2000e6);
+        vm.startPrank(alice);
+        IERC20(WETH).approve(address(vault), 1e18);
+        IERC20(USDC).approve(address(vault), 2000e6);
+        vault.addCollateral(1e18, 2000e6, alice);
         vm.stopPrank();
 
         uint256 crAfter = vault.getCollateralRatio();
-        emit log_named_decimal_uint("CR after addCollateral", crAfter, 18);
+        uint256 sharesAfter = vault.balanceOf(alice);
 
-        assertGt(crAfter, crBefore, "CR should improve after adding collateral");
+        assertGt(crAfter, crBefore, "CR must improve after adding collateral without borrowing");
+        assertGt(sharesAfter, sharesBefore, "Should receive additional shares");
+        // CR should be well above 200% since we added collateral without new debt
+        assertGt(crAfter, 2.5e18, "CR should be >250% after doubling collateral without debt");
     }
 
     function test_repayDebt_improvesCR() public {
-        _getWETH(user, 1e18);
-        _getUSDC(user, 1000e6);
-
-        vm.startPrank(user);
-        IERC20(WETH).approve(address(vault), 1e18);
-        vault.deposit(1e18, user);
+        _depositAsUser(alice, 1e18);
+        deal(USDC, alice, 1000e6);
 
         uint256 crBefore = vault.getCollateralRatio();
         uint256 debtBefore = cdp.debtOf(address(vault));
-        emit log_named_decimal_uint("CR before repay", crBefore, 18);
-        emit log_named_decimal_uint("Debt before repay", debtBefore, 6);
 
-        // Repay 1000 USDC of debt
+        vm.startPrank(alice);
         IERC20(USDC).approve(address(vault), 1000e6);
-        vault.repayDebt(1000e6, user);
+        vault.repayDebt(1000e6, alice);
         vm.stopPrank();
 
         uint256 crAfter = vault.getCollateralRatio();
         uint256 debtAfter = cdp.debtOf(address(vault));
-        emit log_named_decimal_uint("CR after repay", crAfter, 18);
-        emit log_named_decimal_uint("Debt after repay", debtAfter, 6);
 
-        assertGt(crAfter, crBefore, "CR should improve after repay");
-        assertLt(debtAfter, debtBefore, "Debt should decrease");
+        assertGt(crAfter, crBefore, "CR must improve after repaying debt");
+        assertEq(debtBefore - debtAfter, 1000e6, "Debt should decrease by exactly 1000 USDC");
     }
 
     function test_getUserPosition() public {
-        _getWETH(user, 1e18);
+        _depositAsUser(alice, 1e18);
 
-        vm.startPrank(user);
-        IERC20(WETH).approve(address(vault), 1e18);
-        vault.deposit(1e18, user);
-        vm.stopPrank();
+        IAthanor.UserPosition memory pos = vault.getUserPosition(alice);
 
-        IAthanor.UserPosition memory pos = vault.getUserPosition(user);
+        assertGt(pos.shares, 0.1e18, "Should have meaningful shares");
+        assertGt(pos.equityUSD, 1000e18, "Equity should be >$1000 for 1 WETH");
+        assertLt(pos.equityUSD, 5000e18, "Equity should be <$5000 for 1 WETH");
+        assertGt(pos.proportionalDebt, 500e6, "Should have meaningful debt");
+        assertGt(pos.proportionalCollateral, 0, "Should have collateral");
 
-        assertGt(pos.shares, 0);
-        assertGt(pos.equityUSD, 0);
-        assertGt(pos.proportionalDebt, 0);
-        assertGt(pos.proportionalCollateral, 0);
-
-        emit log_named_decimal_uint("User shares", pos.shares, 18);
-        emit log_named_decimal_uint("User equity USD", pos.equityUSD, 18);
-        emit log_named_decimal_uint("User proportional debt", pos.proportionalDebt, 6);
-        emit log_named_decimal_uint("User proportional collateral", pos.proportionalCollateral, 18);
+        // Equity ≈ collateralValueUSD - debtValueUSD
+        uint256 collValueUSD = oracle.getValueUSD(WETH, 1e18); // rough proxy
+        assertGt(pos.equityUSD, collValueUSD * 80 / 100, "Equity should be close to deposit value");
     }
 
     function test_multipleDepositors() public {
-        address user2 = address(0xDEAD);
-        _getWETH(user, 1e18);
-        _getWETH(user2, 2e18);
+        uint256 shares1 = _depositAsUser(alice, 1e18);
+        uint256 shares2 = _depositAsUser(bob, 2e18);
 
-        vm.startPrank(user);
-        IERC20(WETH).approve(address(vault), 1e18);
-        vault.deposit(1e18, user);
-        vm.stopPrank();
+        assertGt(shares1, 0.1e18, "Alice should have meaningful shares");
+        assertGt(shares2, 0.1e18, "Bob should have meaningful shares");
+        assertEq(vault.totalSupply(), shares1 + shares2, "Total supply = sum of shares");
 
-        vm.startPrank(user2);
+        // Bob deposited 2x → should have ~2x shares
+        uint256 ratio = (shares2 * 100) / shares1;
+        assertGt(ratio, 190, "Bob should have ~2x Alice's shares (>1.9x)");
+        assertLt(ratio, 210, "Bob should have ~2x Alice's shares (<2.1x)");
+    }
+
+    // ═══════════════════════════════════════════════════════════
+    //              CR > 200% AFTER COLLATERAL ADDITION
+    // ═══════════════════════════════════════════════════════════
+
+    function test_addCollateral_CRExceeds200Percent() public {
+        _depositAsUser(alice, 1e18);
+
+        uint256 crBefore = vault.getCollateralRatio();
+        assertGt(crBefore, 1.9e18, "Initial CR should be ~200%");
+        assertLt(crBefore, 2.1e18, "Initial CR should be ~200%");
+
+        // Add collateral worth ~2x the original deposit (no borrowing)
+        deal(WETH, alice, 2e18);
+        deal(USDC, alice, 4000e6);
+        vm.startPrank(alice);
         IERC20(WETH).approve(address(vault), 2e18);
-        vault.deposit(2e18, user2);
+        IERC20(USDC).approve(address(vault), 4000e6);
+        vault.addCollateral(2e18, 4000e6, alice);
         vm.stopPrank();
 
-        // user2 should have ~2x the shares of user1
-        uint256 shares1 = vault.balanceOf(user);
-        uint256 shares2 = vault.balanceOf(user2);
+        uint256 crAfter = vault.getCollateralRatio();
 
-        emit log_named_decimal_uint("User1 shares", shares1, 18);
-        emit log_named_decimal_uint("User2 shares", shares2, 18);
+        // Collateral tripled (1x original leveraged + 2x new), debt unchanged
+        // CR should be roughly 3x the original debt ratio = ~600%
+        assertGt(crAfter, 3.0e18, "CR should be >300% after tripling collateral");
+        assertGt(crAfter, crBefore, "CR must be higher than initial 200%");
 
-        // With 2x leverage, equity = collateral_value - debt ≈ deposit_value (at 200% CR).
-        // User2 deposits 2x WETH, so they should get ~2x shares.
-        // Due to rounding/fees, the actual ratio might differ.
-        // Just verify both got shares and user2 got more absolute shares value.
-        assertGt(shares1, 0, "User1 should have shares");
-        assertGt(shares2, 0, "User2 should have shares");
+        // Verify the math: collateral value / debt value
+        uint256 collValue = cdp.collateralValueOf(address(vault));
+        uint256 debtValue = oracle.getValueUSD(USDC, cdp.debtOf(address(vault)));
+        uint256 expectedCR = (collValue * 1e18) / debtValue;
+        uint256 crDiff = crAfter > expectedCR ? crAfter - expectedCR : expectedCR - crAfter;
+        assertLt(crDiff, 0.05e18, "CR should match collateral/debt formula within 5%");
+    }
 
-        // Verify total supply reflects both deposits
-        uint256 totalShares = vault.totalSupply();
-        assertEq(totalShares, shares1 + shares2, "Total supply should be sum");
-        emit log_named_decimal_uint("Total shares", totalShares, 18);
+    function test_addCollateral_smallAmount_stillImprovesCR() public {
+        _depositAsUser(alice, 5e18);
+
+        uint256 crBefore = vault.getCollateralRatio();
+
+        // Add a small amount of collateral
+        deal(WETH, alice, 0.1e18);
+        deal(USDC, alice, 200e6);
+        vm.startPrank(alice);
+        IERC20(WETH).approve(address(vault), 0.1e18);
+        IERC20(USDC).approve(address(vault), 200e6);
+        vault.addCollateral(0.1e18, 200e6, alice);
+        vm.stopPrank();
+
+        uint256 crAfter = vault.getCollateralRatio();
+        assertGt(crAfter, crBefore, "Even small collateral addition must improve CR");
+        assertGt(crAfter, 2.0e18, "CR must be above 200% after adding collateral");
+    }
+
+    // ═══════════════════════════════════════════════════════════
+    //              REPAY DEBT PUSHES CR > 200%
+    // ═══════════════════════════════════════════════════════════
+
+    function test_repayDebt_CRExceeds200Percent() public {
+        _depositAsUser(alice, 1e18);
+
+        uint256 crBefore = vault.getCollateralRatio();
+        uint256 debtBefore = cdp.debtOf(address(vault));
+        assertGt(crBefore, 1.9e18, "Initial CR should be ~200%");
+        assertGt(debtBefore, 500e6, "Should have meaningful debt");
+
+        // Repay half the debt
+        uint256 repayAmount = debtBefore / 2;
+        deal(USDC, alice, repayAmount);
+        vm.startPrank(alice);
+        IERC20(USDC).approve(address(vault), repayAmount);
+        vault.repayDebt(repayAmount, alice);
+        vm.stopPrank();
+
+        uint256 crAfter = vault.getCollateralRatio();
+        uint256 debtAfter = cdp.debtOf(address(vault));
+
+        // Collateral unchanged, debt halved -> CR should roughly double to ~400%
+        assertGt(crAfter, 3.0e18, "CR should be >300% after repaying half the debt");
+        assertGt(crAfter, crBefore * 150 / 100, "CR should increase by at least 50%");
+        assertLt(debtAfter, debtBefore, "Debt must decrease");
+
+        // Verify math
+        uint256 collValue = cdp.collateralValueOf(address(vault));
+        uint256 debtValue = oracle.getValueUSD(USDC, debtAfter);
+        uint256 expectedCR = (collValue * 1e18) / debtValue;
+        uint256 crDiff = crAfter > expectedCR ? crAfter - expectedCR : expectedCR - crAfter;
+        assertLt(crDiff, 0.05e18, "CR should match collateral/debt formula within 5%");
+    }
+
+    function test_repayDebt_fullRepay_CRMaximized() public {
+        _depositAsUser(alice, 1e18);
+
+        uint256 debt = cdp.debtOf(address(vault));
+        assertGt(debt, 0, "Should have debt");
+
+        // Repay all debt
+        deal(USDC, alice, debt);
+        vm.startPrank(alice);
+        IERC20(USDC).approve(address(vault), debt);
+        vault.repayDebt(debt, alice);
+        vm.stopPrank();
+
+        uint256 debtAfter = cdp.debtOf(address(vault));
+        assertEq(debtAfter, 0, "Debt should be zero after full repayment");
+
+        // With zero debt, CR is effectively infinite
+        // The contract should handle this gracefully (no division by zero)
+        uint256 collateral = cdp.collateralOf(address(vault));
+        assertGt(collateral, 0, "Collateral should still exist after full repayment");
+    }
+
+    function test_repayDebt_multipleRepayments_CRKeepsImproving() public {
+        _depositAsUser(alice, 2e18);
+
+        uint256 cr0 = vault.getCollateralRatio();
+
+        // First repayment: 500 USDC
+        deal(USDC, alice, 500e6);
+        vm.startPrank(alice);
+        IERC20(USDC).approve(address(vault), 500e6);
+        vault.repayDebt(500e6, alice);
+        vm.stopPrank();
+
+        uint256 cr1 = vault.getCollateralRatio();
+        assertGt(cr1, cr0, "CR must improve after first repayment");
+        assertGt(cr1, 2.0e18, "CR must be >200% after first repayment");
+
+        // Second repayment: another 500 USDC
+        deal(USDC, alice, 500e6);
+        vm.startPrank(alice);
+        IERC20(USDC).approve(address(vault), 500e6);
+        vault.repayDebt(500e6, alice);
+        vm.stopPrank();
+
+        uint256 cr2 = vault.getCollateralRatio();
+        assertGt(cr2, cr1, "CR must improve after second repayment");
+        assertGt(cr2, 2.5e18, "CR must be >250% after two repayments");
+    }
+
+    // ═══════════════════════════════════════════════════════════
+    //              COMBINED: ADD COLLATERAL + REPAY DEBT
+    // ═══════════════════════════════════════════════════════════
+
+    function test_addCollateral_thenRepayDebt_CRCompounds() public {
+        _depositAsUser(alice, 2e18);
+
+        uint256 cr0 = vault.getCollateralRatio();
+        assertGt(cr0, 1.9e18, "Initial CR ~200%");
+
+        // Step 1: Add collateral
+        deal(WETH, alice, 1e18);
+        deal(USDC, alice, 2000e6);
+        vm.startPrank(alice);
+        IERC20(WETH).approve(address(vault), 1e18);
+        IERC20(USDC).approve(address(vault), 2000e6);
+        vault.addCollateral(1e18, 2000e6, alice);
+        vm.stopPrank();
+
+        uint256 cr1 = vault.getCollateralRatio();
+        assertGt(cr1, cr0, "CR must improve after adding collateral");
+        assertGt(cr1, 2.0e18, "CR must exceed 200% after collateral addition");
+
+        // Step 2: Repay debt
+        deal(USDC, alice, 1000e6);
+        vm.startPrank(alice);
+        IERC20(USDC).approve(address(vault), 1000e6);
+        vault.repayDebt(1000e6, alice);
+        vm.stopPrank();
+
+        uint256 cr2 = vault.getCollateralRatio();
+        assertGt(cr2, cr1, "CR must improve further after repaying debt");
+        assertGt(cr2, 3.0e18, "CR should be >300% after both collateral addition and debt repayment");
     }
 }

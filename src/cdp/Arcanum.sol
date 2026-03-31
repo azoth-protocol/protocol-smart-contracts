@@ -14,7 +14,7 @@ import { ArcanumLib } from "./ArcanumLib.sol";
 
 /// @title Arcanum — Collateralized Debt Position / Lending Pool
 /// @notice Two-sided lending pool:
-///           • Stablecoin suppliers earn pro-rata yield from ALM trading fees.
+///           • Stablecoin suppliers earn pro-rata yield from ALM trading fees (both tokens).
 ///           • Athanor (authorized borrower) borrows stables against ALM LP collateral.
 ///         Liquidations are permissionless — any address may repay an undercollateralized
 ///         position and receive the seized ALM shares plus a bonus.
@@ -53,17 +53,16 @@ contract Arcanum is IArcanum, OwnableUpgradeable, PausableUpgradeable, Reentranc
     /// @notice Total stable tokens currently borrowed (outstanding debt).
     uint256 public totalBorrowed;
 
-    /// @notice Tracks the total fees received, used to verify notifyFees transfers.
+    /// @notice Tracks the total stable fees received, used to verify notifyFees transfers.
     uint256 public totalFeesReceived;
 
-    /// @notice Tracks the total fees claimed by suppliers, used in notifyFees balance check.
+    /// @notice Tracks the total stable fees claimed by suppliers.
     uint256 public totalFeesClaimed;
 
-    /// @notice Global accumulated fee per unit of supply (WAD-scaled).
-    ///         Increases monotonically as fees are notified via `notifyFees`.
+    /// @notice Global accumulated stable fee per unit of supply (WAD-scaled).
     uint256 public accFeePerSupply;
 
-    /// @notice Per-supplier fee checkpoint; prevents double-claiming.
+    /// @notice Per-supplier stable fee checkpoint; prevents double-claiming.
     mapping(address => uint256) public supplierFeeDebt;
 
     // Borrow side ─────────────────────────────────────────────
@@ -74,7 +73,6 @@ contract Arcanum is IArcanum, OwnableUpgradeable, PausableUpgradeable, Reentranc
     // Config ──────────────────────────────────────────────────
 
     /// @notice Minimum collateral ratio before a position can be liquidated (WAD).
-    ///         E.g. 1.3e18 means the position must exceed 130% CR or be at liquidation risk.
     uint256 public liquidationCR;
 
     /// @notice Liquidation bonus in basis points (e.g. 500 = 5%).
@@ -83,15 +81,32 @@ contract Arcanum is IArcanum, OwnableUpgradeable, PausableUpgradeable, Reentranc
     /// @notice Addresses permitted to call `borrow` and `postCollateral`.
     mapping(address => bool) public authorizedBorrowers;
 
+    // Volatile fee tracking ───────────────────────────────────
+
+    /// @notice The volatile asset received as fees (e.g. WETH).
+    IERC20 public volatileAsset;
+
+    /// @notice Global accumulated volatile fee per unit of supply (WAD-scaled).
+    uint256 public accVolatileFeePerSupply;
+
+    /// @notice Per-supplier volatile fee checkpoint; prevents double-claiming.
+    mapping(address => uint256) public supplierVolatileFeeDebt;
+
+    /// @notice Total volatile fees received from ALM.
+    uint256 public totalVolatileFeesReceived;
+
+    /// @notice Total volatile fees claimed by suppliers.
+    uint256 public totalVolatileFeesClaimed;
+
     /// @custom:oz-upgrades-unsafe-allow constructor
     constructor() {
         _disableInitializers();
     }
 
     /// @notice Initialize the CDP pool.
-    /// @param _stableAsset   Stablecoin address (e.g. USDC on Arbitrum).
-    /// @param _almToken      ALM LP token used as collateral.
-    /// @param _oracle        Price oracle for valuing ALM collateral.
+    /// @param _stableAsset    Stablecoin address (e.g. USDC on Arbitrum).
+    /// @param _almToken       ALM LP token used as collateral.
+    /// @param _oracle         Price oracle for valuing ALM collateral.
     /// @param _stableDecimals Native decimals of the stable asset.
     /// @param _liquidationCR  Minimum CR for healthy positions (WAD, e.g. 1.3e18).
     /// @param _owner          Initial contract owner.
@@ -132,6 +147,14 @@ contract Arcanum is IArcanum, OwnableUpgradeable, PausableUpgradeable, Reentranc
         authorizedBorrowers[borrower] = status;
     }
 
+    /// @notice Set the volatile asset used for fee distribution (e.g. WETH).
+    ///         Must be called after initialize when adding dual-token fee support.
+    /// @param _volatileAsset  Volatile token address.
+    function setVolatileAsset(address _volatileAsset) external onlyOwner {
+        if (_volatileAsset == address(0)) revert AzothErrors.ZeroAddress();
+        volatileAsset = IERC20(_volatileAsset);
+    }
+
     /// @notice Update the minimum collateral ratio that protects a position from liquidation.
     /// @param _liquidationCR New CR floor in WAD (e.g. 1.3e18).
     function setLiquidationCR(uint256 _liquidationCR) external onlyOwner {
@@ -156,11 +179,13 @@ contract Arcanum is IArcanum, OwnableUpgradeable, PausableUpgradeable, Reentranc
     }
 
     /// @notice Recover tokens accidentally sent to this contract.
-    ///         Cannot sweep the stable asset (protected supplier funds) or the ALM token (collateral).
+    ///         Cannot sweep the stable asset, volatile asset (fee funds), or the ALM token (collateral).
     /// @param token  ERC-20 token address to recover.
     /// @param to     Recipient address.
     function sweepToken(address token, address to) external onlyOwner {
-        if (token == address(stableAsset) || token == address(almToken)) revert AzothErrors.NotAuthorized();
+        if (token == address(stableAsset) || token == address(almToken) || token == address(volatileAsset)) {
+            revert AzothErrors.NotAuthorized();
+        }
         IERC20(token).safeTransfer(to, IERC20(token).balanceOf(address(this)));
     }
 
@@ -168,7 +193,7 @@ contract Arcanum is IArcanum, OwnableUpgradeable, PausableUpgradeable, Reentranc
     //                       SUPPLY SIDE
     // ═══════════════════════════════════════════════════════════
 
-    /// @notice Deposit stablecoins to earn a share of ALM trading fees.
+    /// @notice Deposit stablecoins to earn a share of ALM trading fees (both tokens).
     ///         Any pending fees are claimed before the balance is updated.
     /// @param amount  Stable token amount to deposit (native decimals).
     function supply(uint256 amount) external nonReentrant whenNotPaused {
@@ -176,7 +201,7 @@ contract Arcanum is IArcanum, OwnableUpgradeable, PausableUpgradeable, Reentranc
         stableAsset.safeTransferFrom(msg.sender, address(this), amount);
         suppliedAmount[msg.sender] += amount;
         totalSupplied += amount;
-        supplierFeeDebt[msg.sender] = ArcanumLib.newFeeDebt(suppliedAmount[msg.sender], accFeePerSupply); // re-sync after balance change
+        _syncFeeDebt(msg.sender);
         emit Supplied(msg.sender, amount);
     }
 
@@ -189,13 +214,12 @@ contract Arcanum is IArcanum, OwnableUpgradeable, PausableUpgradeable, Reentranc
         if (availableLiquidity() < amount) revert AzothErrors.InsufficientLiquidity();
         suppliedAmount[msg.sender] -= amount;
         totalSupplied -= amount;
-        supplierFeeDebt[msg.sender] = ArcanumLib.newFeeDebt(suppliedAmount[msg.sender], accFeePerSupply);
+        _syncFeeDebt(msg.sender);
         stableAsset.safeTransfer(msg.sender, amount);
         emit SupplyWithdrawn(msg.sender, amount);
     }
 
-    /// @notice Claim all accumulated trading-fee yield for the caller.
-    ///         Updates the fee-debt snapshot to prevent future double-claiming.
+    /// @notice Claim all accumulated trading-fee yield (both tokens) for the caller.
     function claimFees() external nonReentrant {
         _claimFees(msg.sender);
     }
@@ -212,13 +236,6 @@ contract Arcanum is IArcanum, OwnableUpgradeable, PausableUpgradeable, Reentranc
         positions[msg.sender].debt += amount;
         totalBorrowed += amount;
         stableAsset.safeTransfer(msg.sender, amount);
-        // Note: No post-borrow CR check here because the only authorized borrower (Athanor)
-        // manages CR atomically: borrow → deposit to ALM → postCollateral in a single tx.
-        // Adding a check here would break that flow since debt increases before collateral is posted.
-        // If non-atomic borrowers are ever supported, uncomment:
-        // if (positions[msg.sender].collateral > 0 && getCollateralRatio(msg.sender) < liquidationCR) {
-        //     revert AzothErrors.CRTooLow();
-        // }
         emit Borrowed(msg.sender, amount);
     }
 
@@ -272,18 +289,29 @@ contract Arcanum is IArcanum, OwnableUpgradeable, PausableUpgradeable, Reentranc
     //                     FEE DISTRIBUTION
     // ═══════════════════════════════════════════════════════════
 
-    /// @notice Credit new fee income to the accumulated-fee-per-supply accumulator.
-    ///         Called by ALM when it transfers its CDP fee share after a rebalance.
-    ///         No-op if `totalSupplied` is zero (no suppliers to distribute to).
-    /// @param amount  Stable fee amount received (native decimals).
-    function notifyFees(uint256 amount) external {
+    /// @notice Credit new fee income (both tokens) to the fee-per-supply accumulators.
+    ///         Called by the ALM when it transfers its CDP fee share after a rebalance.
+    ///         No-op per token if amount is zero or `totalSupplied` is zero.
+    /// @param stableFees    Stable fee amount received (native decimals).
+    /// @param volatileFees  Volatile fee amount received (native decimals).
+    function notifyFees(uint256 stableFees, uint256 volatileFees) external nonReentrant {
         if (msg.sender != address(almToken)) revert AzothErrors.NotAuthorized();
-        if (amount > 0 && totalSupplied > 0) {
+
+        if (stableFees > 0 && totalSupplied > 0) {
+            // Fix #1: rearranged to avoid intermediate underflow
+            // feePool = balance + totalBorrowed - totalSupplied (the fee portion of the balance)
             uint256 actualBalance = stableAsset.balanceOf(address(this));
-            uint256 expectedMin = totalSupplied - totalBorrowed + (totalFeesReceived - totalFeesClaimed) + amount;
+            uint256 netFees = totalFeesReceived > totalFeesClaimed ? totalFeesReceived - totalFeesClaimed : 0;
+            uint256 netSupply = totalSupplied > totalBorrowed ? totalSupplied - totalBorrowed : 0;
+            uint256 expectedMin = netSupply + netFees + stableFees;
             if (actualBalance < expectedMin) revert AzothErrors.InsufficientLiquidity();
-            totalFeesReceived += amount;
-            accFeePerSupply += (amount * WAD) / totalSupplied;
+            totalFeesReceived += stableFees;
+            accFeePerSupply += (stableFees * WAD) / totalSupplied;
+        }
+
+        if (volatileFees > 0 && totalSupplied > 0 && address(volatileAsset) != address(0)) {
+            totalVolatileFeesReceived += volatileFees;
+            accVolatileFeePerSupply += (volatileFees * WAD) / totalSupplied;
         }
     }
 
@@ -293,12 +321,13 @@ contract Arcanum is IArcanum, OwnableUpgradeable, PausableUpgradeable, Reentranc
 
     /// @notice Liquidate an undercollateralized borrow position.
     ///         The caller repays `debtToRepay` stables and receives ALM shares worth
-    ///         the repaid value plus a 5% liquidation bonus.
+    ///         the repaid value plus a liquidation bonus.
     /// @param borrower    Address of the undercollateralized position owner.
     /// @param debtToRepay Stable amount to repay on behalf of the borrower (native decimals).
     function liquidate(address borrower, uint256 debtToRepay) external nonReentrant whenNotPaused {
         BorrowerPosition storage pos = positions[borrower];
-        if (getCollateralRatio(borrower) >= liquidationCR) revert AzothErrors.PositionHealthy();
+        uint256 crBefore = getCollateralRatio(borrower);
+        if (crBefore >= liquidationCR) revert AzothErrors.PositionHealthy();
         if (debtToRepay > pos.debt) revert AzothErrors.ExceedsDebt();
 
         uint256 debtValueUSD = ArcanumLib.stableToUSD(debtToRepay, oracle.getPrice(address(stableAsset)), stableDecimals);
@@ -312,11 +341,11 @@ contract Arcanum is IArcanum, OwnableUpgradeable, PausableUpgradeable, Reentranc
         pos.collateral -= almSharesToSeize;
         almToken.safeTransfer(msg.sender, almSharesToSeize);
 
-        // Ensure partial liquidation either closes the position or brings CR above threshold
-        if (pos.debt > 0) {
-            if (pos.collateral == 0) revert AzothErrors.CRTooLow();
-            uint256 newCR = getCollateralRatio(borrower);
-            if (newCR < liquidationCR) revert AzothErrors.CRTooLow();
+        // Fix #8: Allow partial liquidations that improve CR, even if not above threshold.
+        // This prevents deadlock on deeply underwater positions.
+        if (pos.debt > 0 && pos.collateral > 0) {
+            uint256 crAfter = getCollateralRatio(borrower);
+            if (crAfter <= crBefore) revert AzothErrors.CRTooLow();
         }
 
         emit Liquidated(borrower, msg.sender, debtToRepay, almSharesToSeize);
@@ -375,32 +404,66 @@ contract Arcanum is IArcanum, OwnableUpgradeable, PausableUpgradeable, Reentranc
         return accounting < actual ? accounting : actual;
     }
 
-    /// @notice Unclaimed fee yield for a supplier.
+    /// @notice Unclaimed stable fee yield for a supplier.
     /// @param supplier_  Address to query.
-    /// @return           Claimable fee amount in native stable decimals.
-    function pendingFees(address supplier_) external view returns (uint256) {
+    /// @return           Claimable stable fee amount in native decimals.
+    function pendingStableFees(address supplier_) external view returns (uint256) {
         return ArcanumLib.pendingFees(suppliedAmount[supplier_], accFeePerSupply, supplierFeeDebt[supplier_]);
+    }
+
+    /// @notice Unclaimed volatile fee yield for a supplier.
+    /// @param supplier_  Address to query.
+    /// @return           Claimable volatile fee amount in native decimals.
+    function pendingVolatileFees(address supplier_) external view returns (uint256) {
+        return ArcanumLib.pendingFees(suppliedAmount[supplier_], accVolatileFeePerSupply, supplierVolatileFeeDebt[supplier_]);
     }
 
     // ═══════════════════════════════════════════════════════════
     //                    INTERNAL HELPERS
     // ═══════════════════════════════════════════════════════════
 
-    /// @dev Claim and transfer any pending fees to `supplier_`.
+    /// @dev Claim and transfer any pending fees (both tokens) to `supplier_`.
     ///      Must be called before any balance mutation to keep accounting consistent.
     ///      Caps at actual fee balance to prevent rounding-induced insolvency.
     function _claimFees(address supplier_) internal {
-        uint256 pending_ = ArcanumLib.pendingFees(suppliedAmount[supplier_], accFeePerSupply, supplierFeeDebt[supplier_]);
-        if (pending_ > 0) {
-            uint256 feeBalance = stableAsset.balanceOf(address(this)) - totalSupplied + totalBorrowed;
-            if (pending_ > feeBalance) pending_ = feeBalance;
-            if (pending_ > 0) {
-                totalFeesClaimed += pending_;
-                stableAsset.safeTransfer(supplier_, pending_);
-                emit FeesClaimed(supplier_, pending_);
+        // Claim stable fees
+        uint256 stablePending = ArcanumLib.pendingFees(suppliedAmount[supplier_], accFeePerSupply, supplierFeeDebt[supplier_]);
+        if (stablePending > 0) {
+            // Fix #1: rearranged arithmetic to avoid intermediate underflow
+            // feeBalance = balance + totalBorrowed - totalSupplied
+            uint256 balance = stableAsset.balanceOf(address(this));
+            uint256 feeBalance = balance + totalBorrowed > totalSupplied ? balance + totalBorrowed - totalSupplied : 0;
+            if (stablePending > feeBalance) stablePending = feeBalance;
+            if (stablePending > 0) {
+                totalFeesClaimed += stablePending;
+                stableAsset.safeTransfer(supplier_, stablePending);
+                emit StableFeesClaimed(supplier_, stablePending);
             }
         }
+
+        // Claim volatile fees
+        if (address(volatileAsset) != address(0)) {
+            uint256 volatilePending = ArcanumLib.pendingFees(suppliedAmount[supplier_], accVolatileFeePerSupply, supplierVolatileFeeDebt[supplier_]);
+            if (volatilePending > 0) {
+                uint256 volatileBalance = volatileAsset.balanceOf(address(this));
+                uint256 volatileFeePool = totalVolatileFeesReceived > totalVolatileFeesClaimed ? totalVolatileFeesReceived - totalVolatileFeesClaimed : 0;
+                if (volatilePending > volatileFeePool) volatilePending = volatileFeePool;
+                if (volatilePending > volatileBalance) volatilePending = volatileBalance;
+                if (volatilePending > 0) {
+                    totalVolatileFeesClaimed += volatilePending;
+                    volatileAsset.safeTransfer(supplier_, volatilePending);
+                    emit VolatileFeesClaimed(supplier_, volatilePending);
+                }
+            }
+        }
+
+        _syncFeeDebt(supplier_);
+    }
+
+    /// @dev Update both fee debt snapshots for a supplier after any balance change or claim.
+    function _syncFeeDebt(address supplier_) internal {
         supplierFeeDebt[supplier_] = ArcanumLib.newFeeDebt(suppliedAmount[supplier_], accFeePerSupply);
+        supplierVolatileFeeDebt[supplier_] = ArcanumLib.newFeeDebt(suppliedAmount[supplier_], accVolatileFeePerSupply);
     }
 
     /// @dev Fetch the ALM pool's current total token amounts via staticcall.

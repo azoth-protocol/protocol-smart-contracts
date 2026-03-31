@@ -158,15 +158,19 @@ contract QuintessenceTest is BaseTest {
         uint256 crBefore = vault.getCollateralRatio();
         uint256 sharesBefore = vault.balanceOf(alice);
 
-        router.addCollateral(poolId, 1e18);
+        // Add 1 WETH + 2000 USDC as collateral (no borrowing)
+        deal(USDC, alice, 2000e6);
+        IERC20(USDC).approve(address(router), 2000e6);
+        router.addCollateral(poolId, 1e18, 2000e6);
         vm.stopPrank();
 
         uint256 crAfter = vault.getCollateralRatio();
         uint256 sharesAfter = vault.balanceOf(alice);
 
-        assertGt(crAfter, crBefore, "CR should improve");
+        assertGt(crAfter, crBefore, "CR should improve after adding collateral without debt");
         assertGt(sharesAfter, sharesBefore, "Alice should receive new shares");
         assertEq(IERC20(WETH).balanceOf(address(router)), 0, "Router holds no WETH");
+        assertEq(IERC20(USDC).balanceOf(address(router)), 0, "Router holds no USDC");
     }
 
     function test_repayDebt_viaRouter() public {

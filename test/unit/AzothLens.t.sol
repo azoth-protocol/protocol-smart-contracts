@@ -177,7 +177,7 @@ contract AzothLensTest is BaseTest {
         AzothLens.SupplierPosition memory pos = lens.getSupplierPosition(poolId, supplier);
 
         assertEq(pos.supplied, 500_000e6);
-        assertEq(pos.pendingFees, 0); // no fees yet
+        assertEq(pos.pendingStableFees, 0); // no fees yet
         assertEq(pos.cdp, address(cdp));
     }
 
@@ -188,7 +188,7 @@ contract AzothLensTest is BaseTest {
 
         AzothLens.SupplierPosition memory pos = lens.getSupplierPosition(poolId, supplier);
         assertEq(pos.supplied, 500_000e6);
-        assertTrue(pos.pendingFees > 0); // fees accrued after rebalance
+        assertTrue(pos.pendingStableFees > 0); // fees accrued after rebalance
     }
 
     function test_getSupplierPositions_batch() public view {
@@ -352,6 +352,38 @@ contract AzothLensTest is BaseTest {
         assertTrue(after2.claimedFees0 >= claimed0_r1, "claimed0 should be monotonically increasing");
         assertTrue(after2.claimedFees1 >= claimed1_r1, "claimed1 should be monotonically increasing");
         assertTrue(after2.claimedFees0 > claimed0_r1 || after2.claimedFees1 > claimed1_r1, "total claimed should increase after more volume + rebalance");
+    }
+
+    function test_sharePrices_increaseAfterEachTrade() public {
+        _depositAsUser(alice, 10e18);
+        _rebalance();
+
+        AzothLens.FullPoolData memory dataBefore = lens.getFullPoolData(poolId);
+        uint256 almPriceBefore = dataBefore.almSharePriceUSD;
+        uint256 vaultPriceBefore = dataBefore.vaultSharePrice;
+        assertGt(almPriceBefore, 0, "Initial ALM share price should be positive");
+        assertGt(vaultPriceBefore, 0, "Initial vault share price should be positive");
+
+        // 5 rounds of trading + rebalance, check prices increase each round
+        uint256 prevAlmPrice = almPriceBefore;
+        uint256 prevVaultPrice = vaultPriceBefore;
+
+        for (uint256 i; i < 5; i++) {
+            _generateFees(30e18);
+            _rebalance();
+
+            AzothLens.FullPoolData memory dataAfter = lens.getFullPoolData(poolId);
+
+            assertGt(dataAfter.almSharePriceUSD, prevAlmPrice, "ALM share price must increase after each trade round");
+            assertGe(dataAfter.vaultSharePrice, prevVaultPrice * 9999 / 10000, "Vault share price must not decrease after fee round");
+
+            prevAlmPrice = dataAfter.almSharePriceUSD;
+            prevVaultPrice = dataAfter.vaultSharePrice;
+        }
+
+        // Overall growth should be significant
+        uint256 almGrowthPpm = ((prevAlmPrice - almPriceBefore) * 1_000_000) / almPriceBefore;
+        assertGt(almGrowthPpm, 0, "ALM share price must show measurable growth over 5 rounds");
     }
 
     function test_fees_consistentWithTransmuterState() public {
