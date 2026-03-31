@@ -885,7 +885,6 @@ When changes needed:
 
 - **Multi-Pool Support**: Extend to other Uniswap V3 pools (USDC/USDT, ETH/ARB)
 - **Dynamic Leverage**: Allow users to select 1.5x/2x/3x/5x leverage
-- **Cross-Chain Deployment**: Support Optimism, Polygon, Mainnet Ethereum
 - **DAO Governance**: Transition parameters to DAO control
 - **Automated Keepers**: Integrate Gelato/Chainlink for autonomous rebalancing
 - **Insurance Pool**: Protocol insurance for black swan events

@@ -454,7 +454,8 @@ contract Transmuter is ITransmuter, ERC20Upgradeable, PausableUpgradeable, Reent
     //                   INTERNAL — POOL READS
     // ═══════════════════════════════════════════════════════════
 
-    /// @dev Sum of idle balances plus amounts backing each of the three active positions.
+    /// @dev Sum of idle balances plus amounts backing each of the three active positions,
+    ///      INCLUDING unclaimed trading fees accrued since the last rebalance.
     function _getTotalAmounts(ALMStorage storage $) internal view returns (uint256 total0, uint256 total1) {
         total0 = $.token0.balanceOf(address(this));
         total1 = $.token1.balanceOf(address(this));
@@ -462,11 +463,17 @@ contract Transmuter is ITransmuter, ERC20Upgradeable, PausableUpgradeable, Reent
         (uint160 sqrtRatioX96,,,,,,) = $.pool.slot0();
         int24[2][3] memory positions = _getPositions($);
         for (uint256 i; i < 3; i++) {
-            (uint128 liq,,,,) = _position($, positions[i][0], positions[i][1]);
+            (uint128 liq, uint256 fg0, uint256 fg1, uint128 owed0, uint128 owed1) = _position($, positions[i][0], positions[i][1]);
             if (liq > 0) {
+                // Principal liquidity value
                 (uint256 a0, uint256 a1) = TransmuterLib.amountsForLiquidity(sqrtRatioX96, positions[i][0], positions[i][1], liq, false);
                 total0 += a0;
                 total1 += a1;
+
+                // Unclaimed fees (pending + settled-but-uncollected)
+                (uint256 fee0, uint256 fee1) = TransmuterLib.computeUnclaimedFees($.pool, positions[i][0], positions[i][1], liq, fg0, fg1, owed0, owed1);
+                total0 += fee0;
+                total1 += fee1;
             }
         }
     }

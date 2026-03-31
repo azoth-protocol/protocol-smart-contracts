@@ -4,6 +4,7 @@ pragma solidity 0.8.26;
 import { Math } from "@openzeppelin/contracts/utils/math/Math.sol";
 import { IUniswapV3Pool } from "@uniswap/v3-core/contracts/interfaces/IUniswapV3Pool.sol";
 import { TickMath } from "@uniswap/v3-core/contracts/libraries/TickMath.sol";
+import { FullMath } from "@uniswap/v3-core/contracts/libraries/FullMath.sol";
 import { LiquidityAmounts } from "@uniswap/v3-periphery/contracts/libraries/LiquidityAmounts.sol";
 import { AzothErrors } from "../libraries/AzothErrors.sol";
 
@@ -172,5 +173,88 @@ library TransmuterLib {
         secondsAgos[1] = 0;
         (int56[] memory tickCumulatives,) = pool.observe(secondsAgos);
         twapTick = int24((tickCumulatives[1] - tickCumulatives[0]) / int56(int32(twapDuration)));
+    }
+
+    // ═══════════════════════════════════════════════════════════
+    //                UNCLAIMED FEE CALCULATION
+    // ═══════════════════════════════════════════════════════════
+
+    /// @notice Compute unclaimed fees for a single Uniswap V3 position (pure view, no state changes).
+    /// @dev    Replicates the Uniswap V3 fee accounting: reads feeGrowthGlobal and per-tick
+    ///         feeGrowthOutside to derive the current feeGrowthInside, then computes the
+    ///         delta against the position's stored feeGrowthInsideLast. Adds tokensOwed
+    ///         (fees already settled but not yet collected).
+    /// @param pool              The Uniswap V3 pool.
+    /// @param tickLower         Lower tick of the position.
+    /// @param tickUpper         Upper tick of the position.
+    /// @param liquidity         Position liquidity.
+    /// @param feeGrowthInside0Last  Position's stored feeGrowthInside0LastX128.
+    /// @param feeGrowthInside1Last  Position's stored feeGrowthInside1LastX128.
+    /// @param tokensOwed0       Settled but uncollected token0 fees.
+    /// @param tokensOwed1       Settled but uncollected token1 fees.
+    /// @return fee0  Total unclaimed token0 fees (pending + owed).
+    /// @return fee1  Total unclaimed token1 fees (pending + owed).
+    function computeUnclaimedFees(
+        IUniswapV3Pool pool,
+        int24 tickLower,
+        int24 tickUpper,
+        uint128 liquidity,
+        uint256 feeGrowthInside0Last,
+        uint256 feeGrowthInside1Last,
+        uint128 tokensOwed0,
+        uint128 tokensOwed1
+    ) internal view returns (uint256 fee0, uint256 fee1) {
+        (, int24 tick,,,,,) = pool.slot0();
+
+        fee0 = _computeFeesEarned(pool, true, feeGrowthInside0Last, tick, tickLower, tickUpper, liquidity) + uint256(tokensOwed0);
+        fee1 = _computeFeesEarned(pool, false, feeGrowthInside1Last, tick, tickLower, tickUpper, liquidity) + uint256(tokensOwed1);
+    }
+
+    /// @dev Compute pending fees for one token using the Uniswap V3 feeGrowth accounting.
+    ///      All arithmetic is in unchecked blocks because feeGrowth values are designed
+    ///      to underflow safely (they use modular 256-bit arithmetic).
+    function _computeFeesEarned(
+        IUniswapV3Pool pool,
+        bool isZero,
+        uint256 feeGrowthInsideLast,
+        int24 tick,
+        int24 tickLower,
+        int24 tickUpper,
+        uint128 liquidity
+    ) private view returns (uint256 fee) {
+        uint256 feeGrowthOutsideLower;
+        uint256 feeGrowthOutsideUpper;
+        uint256 feeGrowthGlobal;
+
+        if (isZero) {
+            feeGrowthGlobal = pool.feeGrowthGlobal0X128();
+            (,, feeGrowthOutsideLower,,,,,) = pool.ticks(tickLower);
+            (,, feeGrowthOutsideUpper,,,,,) = pool.ticks(tickUpper);
+        } else {
+            feeGrowthGlobal = pool.feeGrowthGlobal1X128();
+            (,,, feeGrowthOutsideLower,,,,) = pool.ticks(tickLower);
+            (,,, feeGrowthOutsideUpper,,,,) = pool.ticks(tickUpper);
+        }
+
+        // All feeGrowth math uses unchecked modular arithmetic (per Uniswap V3 spec)
+        unchecked {
+            uint256 feeGrowthBelow;
+            if (tick >= tickLower) {
+                feeGrowthBelow = feeGrowthOutsideLower;
+            } else {
+                feeGrowthBelow = feeGrowthGlobal - feeGrowthOutsideLower;
+            }
+
+            uint256 feeGrowthAbove;
+            if (tick < tickUpper) {
+                feeGrowthAbove = feeGrowthOutsideUpper;
+            } else {
+                feeGrowthAbove = feeGrowthGlobal - feeGrowthOutsideUpper;
+            }
+
+            uint256 feeGrowthInside = feeGrowthGlobal - feeGrowthBelow - feeGrowthAbove;
+
+            fee = FullMath.mulDiv(liquidity, feeGrowthInside - feeGrowthInsideLast, 0x100000000000000000000000000000000);
+        }
     }
 }
