@@ -2,10 +2,12 @@
 pragma solidity 0.8.26;
 
 import { Math } from "@openzeppelin/contracts/utils/math/Math.sol";
+import { IERC20 } from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import { IUniswapV3Pool } from "@uniswap/v3-core/contracts/interfaces/IUniswapV3Pool.sol";
 import { TickMath } from "@uniswap/v3-core/contracts/libraries/TickMath.sol";
 import { FullMath } from "@uniswap/v3-core/contracts/libraries/FullMath.sol";
 import { LiquidityAmounts } from "@uniswap/v3-periphery/contracts/libraries/LiquidityAmounts.sol";
+import { PositionKey } from "@uniswap/v3-periphery/contracts/libraries/PositionKey.sol";
 import { AzothErrors } from "../libraries/AzothErrors.sol";
 
 /// @title TransmuterLib
@@ -14,6 +16,7 @@ import { AzothErrors } from "../libraries/AzothErrors.sol";
 ///         interactions remain in Transmuter; this library handles only computation.
 library TransmuterLib {
     uint24 internal constant MINIMUM_LIQUIDITY = 1e3;
+    uint24 internal constant HUNDRED_PERCENT = 1e6;
 
     // ═══════════════════════════════════════════════════════════
     //                   SHARE MATH
@@ -30,7 +33,7 @@ library TransmuterLib {
     /// @return amount0 Actual token0 to pull (≤ amount0Desired).
     /// @return amount1 Actual token1 to pull (≤ amount1Desired).
     function calcSharesAndAmounts(uint256 _totalSupply, uint256 total0, uint256 total1, uint256 amount0Desired, uint256 amount1Desired)
-        internal
+        external
         pure
         returns (uint256 shares, uint256 amount0, uint256 amount1)
     {
@@ -72,7 +75,7 @@ library TransmuterLib {
     /// @param sqrtRatioX96 Current pool sqrt price (Q64.96).
     /// @return liquidity   Maximum mintable liquidity units.
     function liquidityForAmounts(int24 tickLower, int24 tickUpper, uint256 amount0, uint256 amount1, uint160 sqrtRatioX96)
-        internal
+        external
         pure
         returns (uint128 liquidity)
     {
@@ -90,7 +93,15 @@ library TransmuterLib {
     /// @return amount0     Token0 amount.
     /// @return amount1     Token1 amount.
     function amountsForLiquidity(uint160 sqrtRatioX96, int24 tickLower, int24 tickUpper, uint128 liquidity, bool roundUp)
-        internal
+        external
+        pure
+        returns (uint256 amount0, uint256 amount1)
+    {
+        return _amountsForLiquidity(sqrtRatioX96, tickLower, tickUpper, liquidity, roundUp);
+    }
+
+    function _amountsForLiquidity(uint160 sqrtRatioX96, int24 tickLower, int24 tickUpper, uint128 liquidity, bool roundUp)
+        private
         pure
         returns (uint256 amount0, uint256 amount1)
     {
@@ -115,7 +126,7 @@ library TransmuterLib {
     /// @param liq      Liquidity units.
     /// @param roundUp  Round the result up.
     /// @return         Token0 amount.
-    function getAmount0(uint160 sqrtA, uint160 sqrtB, uint128 liq, bool roundUp) internal pure returns (uint256) {
+    function getAmount0(uint160 sqrtA, uint160 sqrtB, uint128 liq, bool roundUp) private pure returns (uint256) {
         if (roundUp) {
             return Math.mulDiv(uint256(liq) << 96, sqrtB - sqrtA, sqrtB, Math.Rounding.Ceil) / sqrtA + 1;
         }
@@ -129,7 +140,7 @@ library TransmuterLib {
     /// @param liq      Liquidity units.
     /// @param roundUp  Round the result up.
     /// @return         Token1 amount.
-    function getAmount1(uint160 sqrtA, uint160 sqrtB, uint128 liq, bool roundUp) internal pure returns (uint256) {
+    function getAmount1(uint160 sqrtA, uint160 sqrtB, uint128 liq, bool roundUp) private pure returns (uint256) {
         if (roundUp) {
             return Math.mulDiv(liq, sqrtB - sqrtA, 1 << 96, Math.Rounding.Ceil);
         }
@@ -141,20 +152,22 @@ library TransmuterLib {
     // ═══════════════════════════════════════════════════════════
 
     /// @notice Round a tick down to the nearest multiple of tickSpacing.
-    /// @param tick         Raw tick value (can be negative).
-    /// @param tickSpacing  Pool tick spacing.
-    /// @return             Floored tick aligned to tickSpacing.
-    function floorTick(int24 tick, int24 tickSpacing) internal pure returns (int24) {
+    function floorTick(int24 tick, int24 tickSpacing) external pure returns (int24) {
+        return _floorTick(tick, tickSpacing);
+    }
+
+    function _floorTick(int24 tick, int24 tickSpacing) private pure returns (int24) {
         int24 compressed = tick / tickSpacing;
         if (tick < 0 && tick % tickSpacing != 0) compressed--;
         return compressed * tickSpacing;
     }
 
     /// @notice Clamp a tick to [−maxTick, +maxTick] so it never exceeds pool bounds.
-    /// @param tick    Tick to clamp.
-    /// @param maxTick Maximum absolute tick (must be a multiple of tickSpacing).
-    /// @return        Clamped tick.
-    function boundTick(int24 tick, int24 maxTick) internal pure returns (int24) {
+    function boundTick(int24 tick, int24 maxTick) external pure returns (int24) {
+        return _boundTick(tick, maxTick);
+    }
+
+    function _boundTick(int24 tick, int24 maxTick) private pure returns (int24) {
         if (tick < -maxTick) return -maxTick;
         if (tick > maxTick) return maxTick;
         return tick;
@@ -168,7 +181,7 @@ library TransmuterLib {
     /// @param pool         The Uniswap V3 pool to query.
     /// @param twapDuration Lookback window in seconds (e.g. 600 = 10 min).
     /// @return twapTick    Average tick over the window.
-    function getTwap(IUniswapV3Pool pool, uint32 twapDuration) internal view returns (int24 twapTick) {
+    function getTwap(IUniswapV3Pool pool, uint32 twapDuration) private view returns (int24 twapTick) {
         uint32[] memory secondsAgos = new uint32[](2);
         secondsAgos[0] = twapDuration;
         secondsAgos[1] = 0;
@@ -204,7 +217,7 @@ library TransmuterLib {
         uint256 feeGrowthInside1Last,
         uint128 tokensOwed0,
         uint128 tokensOwed1
-    ) internal view returns (uint256 fee0, uint256 fee1) {
+    ) private view returns (uint256 fee0, uint256 fee1) {
         (, int24 tick,,,,,) = pool.slot0();
 
         fee0 = _computeFeesEarned(pool, true, feeGrowthInside0Last, tick, tickLower, tickUpper, liquidity) + uint256(tokensOwed0);
@@ -252,6 +265,107 @@ library TransmuterLib {
             uint256 feeGrowthInside = feeGrowthGlobal - feeGrowthBelow - feeGrowthAbove;
 
             fee = FullMath.mulDiv(liquidity, feeGrowthInside - feeGrowthInsideLast, 0x100000000000000000000000000000000);
+        }
+    }
+
+    // ═══════════════════════════════════════════════════════════
+    //              EXTERNAL HELPERS (called via DELEGATECALL)
+    // ═══════════════════════════════════════════════════════════
+
+    /// @notice Revert if spot tick deviates from TWAP by more than maxTwapDeviation.
+    function checkTwap(IUniswapV3Pool pool, uint32 twapDuration, int24 maxTwapDeviation) external view {
+        (, int24 tick,,,,,) = pool.slot0();
+        int24 twapTick = getTwap(pool, twapDuration);
+        int24 deviation = tick > twapTick ? tick - twapTick : twapTick - tick;
+        if (deviation > maxTwapDeviation) revert AzothErrors.TwapDeviation();
+    }
+
+    /// @notice Total token0 and token1 managed by the ALM (idle + in-range + discounted fees).
+    /// @param pool         The Uniswap V3 pool.
+    /// @param self         The ALM contract address (for balances and position keys).
+    /// @param token0       Pool token0.
+    /// @param token1       Pool token1.
+    /// @param positions    Three position tick ranges: [wide, base, limit].
+    /// @param cdpFeeShare  Fraction of fees forwarded to CDP (out of 1e6).
+    function computeTotalAmounts(IUniswapV3Pool pool, address self, IERC20 token0, IERC20 token1, int24[2][3] memory positions, uint24 cdpFeeShare)
+        external
+        view
+        returns (uint256 total0, uint256 total1)
+    {
+        total0 = token0.balanceOf(self);
+        total1 = token1.balanceOf(self);
+
+        (uint160 sqrtRatioX96,,,,,,) = pool.slot0();
+
+        for (uint256 i; i < 3; i++) {
+            (uint256 pos0, uint256 pos1) = _positionValue(pool, self, sqrtRatioX96, positions[i][0], positions[i][1], cdpFeeShare);
+            total0 += pos0;
+            total1 += pos1;
+        }
+    }
+
+    /// @dev Compute principal + discounted fees for a single position.
+    function _positionValue(IUniswapV3Pool pool, address self, uint160 sqrtRatioX96, int24 tickLower, int24 tickUpper, uint24 cdpFeeShare)
+        private
+        view
+        returns (uint256 amt0, uint256 amt1)
+    {
+        bytes32 key = PositionKey.compute(self, tickLower, tickUpper);
+        (uint128 liq, uint256 fg0, uint256 fg1, uint128 owed0, uint128 owed1) = pool.positions(key);
+        if (liq == 0) return (0, 0);
+
+        (amt0, amt1) = _amountsForLiquidity(sqrtRatioX96, tickLower, tickUpper, liq, false);
+
+        (uint256 fee0, uint256 fee1) = computeUnclaimedFees(pool, tickLower, tickUpper, liq, fg0, fg1, owed0, owed1);
+        amt0 += fee0 - (fee0 * cdpFeeShare) / HUNDRED_PERCENT;
+        amt1 += fee1 - (fee1 * cdpFeeShare) / HUNDRED_PERCENT;
+    }
+
+    /// @notice Compute wide + base position bounds from the current tick and thresholds.
+    function computePositionBounds(
+        int24 tick,
+        int24 tickSpacing,
+        int24 maxTick,
+        int24 wideLowerThreshold,
+        int24 wideUpperThreshold,
+        int24 baseLowerThreshold,
+        int24 baseUpperThreshold
+    ) external pure returns (int24 wideLower, int24 wideUpper, int24 baseLower, int24 baseUpper, int24 tickFloor, int24 tickCeil) {
+        tickFloor = _floorTick(tick, tickSpacing);
+        tickCeil = tickFloor + tickSpacing;
+
+        wideLower = _boundTick(tickFloor - wideLowerThreshold, maxTick);
+        wideUpper = _boundTick(tickCeil + wideUpperThreshold, maxTick);
+        baseLower = _boundTick(tickFloor - baseLowerThreshold, maxTick);
+        baseUpper = _boundTick(tickCeil + baseUpperThreshold, maxTick);
+    }
+
+    /// @notice Decide whether the limit order is a bid or ask and compute its liquidity.
+    function decideLimitOrder(
+        int24 tickFloor,
+        int24 tickCeil,
+        int24 limitLowerThreshold,
+        int24 limitUpperThreshold,
+        uint256 balance0,
+        uint256 balance1,
+        uint160 sqrtRatioX96
+    ) external pure returns (int24 limitLower, int24 limitUpper, uint128 limitLiq) {
+        int24 bidLower = tickFloor - limitLowerThreshold;
+        int24 bidUpper = tickFloor;
+        int24 askLower = tickCeil;
+        int24 askUpper = tickCeil + limitUpperThreshold;
+
+        uint128 bidLiq = LiquidityAmounts.getLiquidityForAmounts(
+            sqrtRatioX96, TickMath.getSqrtRatioAtTick(bidLower), TickMath.getSqrtRatioAtTick(bidUpper), balance0, balance1
+        );
+        uint128 askLiq = LiquidityAmounts.getLiquidityForAmounts(
+            sqrtRatioX96, TickMath.getSqrtRatioAtTick(askLower), TickMath.getSqrtRatioAtTick(askUpper), balance0, balance1
+        );
+
+        if (bidLiq > askLiq) {
+            return (bidLower, bidUpper, bidLiq);
+        } else {
+            return (askLower, askUpper, askLiq);
         }
     }
 }

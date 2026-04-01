@@ -150,7 +150,7 @@ contract Transmuter is ITransmuter, ERC20Upgradeable, PausableUpgradeable, Reent
         returns (uint256 shares, uint256 amount0, uint256 amount1)
     {
         ALMStorage storage $ = _getStorage();
-        _checkTwap($);
+        TransmuterLib.checkTwap($.pool, $.twapDuration, $.maxTwapDeviation);
         if (to == address(0) || to == address(this)) revert AzothErrors.InvalidRecipient();
         if (amount0Desired == 0 && amount1Desired == 0) revert AzothErrors.ZeroDeposit();
 
@@ -201,7 +201,7 @@ contract Transmuter is ITransmuter, ERC20Upgradeable, PausableUpgradeable, Reent
         returns (uint256 amount0, uint256 amount1)
     {
         ALMStorage storage $ = _getStorage();
-        _checkTwap($);
+        TransmuterLib.checkTwap($.pool, $.twapDuration, $.maxTwapDeviation);
         if (shares == 0) revert AzothErrors.ZeroShares();
         if (to == address(0) || to == address(this)) revert AzothErrors.InvalidRecipient();
 
@@ -239,7 +239,7 @@ contract Transmuter is ITransmuter, ERC20Upgradeable, PausableUpgradeable, Reent
     function rebalance() external override nonReentrant onlyKeeper whenNotPaused {
         ALMStorage storage $ = _getStorage();
         if (block.timestamp < $.lastRebalanceTimestamp + $.period) revert AzothErrors.RebalanceTooSoon();
-        _checkTwap($);
+        TransmuterLib.checkTwap($.pool, $.twapDuration, $.maxTwapDeviation);
         _withdrawAllLiquidity($);
         (, int24 tick,,,,,) = $.pool.slot0();
         _placePositions($, tick);
@@ -247,32 +247,42 @@ contract Transmuter is ITransmuter, ERC20Upgradeable, PausableUpgradeable, Reent
         emit Rebalance(tick, getBalance0(), getBalance1(), totalSupply());
     }
 
-    /// @notice Active rebalance with an external DEX swap to restore token balance.
-    ///         Use when price has drifted far enough that the base range is mostly single-sided.
-    /// @param swapParams  Parameters for the external swap (token direction, amount, swapper, calldata).
+    /// @notice Active rebalance: withdraw all liquidity, deploy wide + base while
+    ///         routing the residual imbalance through an external aggregator, then
+    ///         redeploy all three tiers cleanly with the now-balanced reserves.
+    ///
+    ///         Flow:
+    ///         1. Collapse every active position (wide + base + limit).
+    ///         2. Deploy wide + base; swap the leftover token imbalance externally.
+    ///         3. Verify TWAP integrity after the swap.
+    ///         4. Pull back wide + base (no limit was placed during step 2).
+    ///         5. Redeploy all three tiers with the balanced token mix.
+    ///
+    /// @param swapParams  Keeper-computed params: direction, amount,
+    ///                     swapper address, calldata, and minimum output.
     function activeRebalance(ExternalRebalanceParams memory swapParams) external override nonReentrant onlyKeeper whenNotPaused {
         ALMStorage storage $ = _getStorage();
         if (swapParams.swapper == address(0)) revert AzothErrors.ZeroSwapper();
-        _checkTwap($);
+        TransmuterLib.checkTwap($.pool, $.twapDuration, $.maxTwapDeviation);
 
-        // Step 1: collapse all positions
+        // ── Phase 1: Collapse all existing positions ──
         _withdrawAllLiquidity($);
 
-        // Step 2: initial deploy (will leave an imbalance)
+        // ── Phase 2: Deploy wide + base, swap residual imbalance ──
         (, int24 tick,,,,,) = $.pool.slot0();
-        _placePositions($, tick);
+        _placePositions($, tick, swapParams);
 
-        // Step 3: swap the imbalance via external aggregator
-        _swapImbalance($, swapParams);
+        // ── Phase 3: Validate price stability after the external swap ──
+        TransmuterLib.checkTwap($.pool, $.twapDuration, $.maxTwapDeviation);
 
-        _checkTwap($);
+        // ── Phase 4: Pull back wide + base (no limit was placed during phase 2) ──
+        _withdrawAllLiquidity($, false);
 
-        // Step 4: collapse again and redeploy balanced
-        _withdrawAllLiquidity($);
+        // ── Phase 5: Redeploy all three tiers with balanced reserves ──
         (, tick,,,,,) = $.pool.slot0();
         _placePositions($, tick);
-        $.lastRebalanceTimestamp = uint40(block.timestamp);
 
+        $.lastRebalanceTimestamp = uint40(block.timestamp);
         emit Rebalance(tick, getBalance0(), getBalance1(), totalSupply());
     }
 
@@ -298,7 +308,8 @@ contract Transmuter is ITransmuter, ERC20Upgradeable, PausableUpgradeable, Reent
     /// @notice Active tick ranges for all three positions: [wide, base, limit].
     ///         Each element is `[tickLower, tickUpper]`.
     function getPositions() public view override returns (int24[2][3] memory) {
-        return _getPositions(_getStorage());
+        ALMStorage storage $ = _getStorage();
+        return [[$.wideLower, $.wideUpper], [$.baseLower, $.baseUpper], [$.limitLower, $.limitUpper]];
     }
 
     /// @notice Returns the full ALM configuration for off-chain reads.
@@ -424,6 +435,50 @@ contract Transmuter is ITransmuter, ERC20Upgradeable, PausableUpgradeable, Reent
         _unpause();
     }
 
+    /// @notice Update TWAP and rebalance timing config.
+    /// @param _period          Minimum seconds between passive rebalances.
+    /// @param _maxTwapDeviation Maximum allowed spot-vs-TWAP tick deviation.
+    /// @param _twapDuration    TWAP lookback window in seconds (e.g. 600 = 10 min).
+    function setRebalanceConfig(uint32 _period, int24 _maxTwapDeviation, uint32 _twapDuration) external {
+        if (msg.sender != _getStorage().owner) revert AzothErrors.NotOwner();
+        ALMStorage storage $ = _getStorage();
+        $.period = _period;
+        $.maxTwapDeviation = _maxTwapDeviation;
+        $.twapDuration = _twapDuration;
+    }
+
+    /// @notice Update the position tick thresholds that control range widths.
+    function setPositionThresholds(
+        int24 _baseLowerThreshold,
+        int24 _baseUpperThreshold,
+        int24 _wideLowerThreshold,
+        int24 _wideUpperThreshold,
+        int24 _limitLowerThreshold,
+        int24 _limitUpperThreshold
+    ) external {
+        if (msg.sender != _getStorage().owner) revert AzothErrors.NotOwner();
+        ALMStorage storage $ = _getStorage();
+        $.baseLowerThreshold = _baseLowerThreshold;
+        $.baseUpperThreshold = _baseUpperThreshold;
+        $.wideLowerThreshold = _wideLowerThreshold;
+        $.wideUpperThreshold = _wideUpperThreshold;
+        $.limitLowerThreshold = _limitLowerThreshold;
+        $.limitUpperThreshold = _limitUpperThreshold;
+    }
+
+    /// @notice Update the fraction of liquidity allocated to the wide range (out of 1e6).
+    function setWideRangeWeight(uint24 _wideRangeWeight) external {
+        if (msg.sender != _getStorage().owner) revert AzothErrors.NotOwner();
+        if (_wideRangeWeight > HUNDRED_PERCENT) revert AzothErrors.FeeShareTooHigh();
+        _getStorage().wideRangeWeight = _wideRangeWeight;
+    }
+
+    /// @notice Update the maximum LP token supply cap.
+    function setMaxTotalSupply(uint256 _maxTotalSupply) external {
+        if (msg.sender != _getStorage().owner) revert AzothErrors.NotOwner();
+        _getStorage().maxTotalSupply = _maxTotalSupply;
+    }
+
     /// @notice Add or remove a DEX aggregator address from the swapper whitelist.
     /// @param swapper  DEX aggregator router address.
     /// @param allowed  True to whitelist, false to remove.
@@ -439,59 +494,13 @@ contract Transmuter is ITransmuter, ERC20Upgradeable, PausableUpgradeable, Reent
 
     /// @dev Sum of idle balances plus amounts backing each of the three active positions,
     ///      INCLUDING unclaimed trading fees accrued since the last rebalance.
-    ///      Unclaimed fees are discounted by `cdpFeeShare` because that portion will be
-    ///      forwarded to the CDP on collection — it is not redeemable by LP holders.
-    ///      Without this discount, share prices are systematically overstated, causing
-    ///      new depositors to receive fewer shares than fair value and withdrawers to
-    ///      trigger fee collection that reduces the pool by more than their share price implied.
     function _getTotalAmounts(ALMStorage storage $) internal view returns (uint256 total0, uint256 total1) {
-        total0 = $.token0.balanceOf(address(this));
-        total1 = $.token1.balanceOf(address(this));
-
-        (uint160 sqrtRatioX96,,,,,,) = $.pool.slot0();
-        int24[2][3] memory positions = _getPositions($);
-        for (uint256 i; i < 3; i++) {
-            (uint256 pos0, uint256 pos1) = _positionAmounts($, sqrtRatioX96, positions[i][0], positions[i][1]);
-            total0 += pos0;
-            total1 += pos1;
-        }
+        int24[2][3] memory positions = [[$.wideLower, $.wideUpper], [$.baseLower, $.baseUpper], [$.limitLower, $.limitUpper]];
+        return TransmuterLib.computeTotalAmounts($.pool, address(this), $.token0, $.token1, positions, $.cdpFeeShare);
     }
 
-    /// @dev Compute the total value of a single position: principal + discounted unclaimed fees.
-    ///      Split into principal + fee helpers to stay within EVM stack limits.
-    function _positionAmounts(ALMStorage storage $, uint160 sqrtRatioX96, int24 tickLower, int24 tickUpper)
-        internal
-        view
-        returns (uint256 amt0, uint256 amt1)
-    {
-        (uint128 liq,,,,) = _position($, tickLower, tickUpper);
-        if (liq == 0) return (0, 0);
-
-        (amt0, amt1) = TransmuterLib.amountsForLiquidity(sqrtRatioX96, tickLower, tickUpper, liq, false);
-
-        (uint256 fee0, uint256 fee1) = _discountedFees($, tickLower, tickUpper);
-        amt0 += fee0;
-        amt1 += fee1;
-    }
-
-    /// @dev Compute unclaimed fees for a position, discounted by the CDP fee share.
-    function _discountedFees(ALMStorage storage $, int24 tickLower, int24 tickUpper) internal view returns (uint256 fee0, uint256 fee1) {
-        (uint128 liq, uint256 fg0, uint256 fg1, uint128 owed0, uint128 owed1) = _position($, tickLower, tickUpper);
-        if (liq == 0) return (0, 0);
-
-        (fee0, fee1) = TransmuterLib.computeUnclaimedFees($.pool, tickLower, tickUpper, liq, fg0, fg1, owed0, owed1);
-        uint24 feeShare = $.cdpFeeShare;
-        fee0 -= (fee0 * feeShare) / HUNDRED_PERCENT;
-        fee1 -= (fee1 * feeShare) / HUNDRED_PERCENT;
-    }
-
-    /// @dev Return the [lower, upper] tick arrays for all three positions.
-    function _getPositions(ALMStorage storage $) internal view returns (int24[2][3] memory) {
-        return [[$.wideLower, $.wideUpper], [$.baseLower, $.baseUpper], [$.limitLower, $.limitUpper]];
-    }
-
-    /// @dev Read a pool position tuple (liquidity, feeGrowth, tokens owed).
-    function _position(ALMStorage storage $, int24 tickLower, int24 tickUpper) internal view returns (uint128, uint256, uint256, uint128, uint128) {
+    /// @dev Query the pool for the current state of one of our positions.
+    function _readPosition(ALMStorage storage $, int24 tickLower, int24 tickUpper) internal view returns (uint128, uint256, uint256, uint128, uint128) {
         bytes32 key = PositionKey.compute(address(this), tickLower, tickUpper);
         return $.pool.positions(key);
     }
@@ -500,16 +509,17 @@ contract Transmuter is ITransmuter, ERC20Upgradeable, PausableUpgradeable, Reent
     //                INTERNAL — LIQUIDITY MANAGEMENT
     // ═══════════════════════════════════════════════════════════
 
-    /// @dev Mint liquidity in a position and return actual amounts used.
-    function _mintLiquidity(ALMStorage storage $, int24 tickLower, int24 tickUpper, uint128 liquidity) internal returns (uint256 amount0, uint256 amount1) {
+    /// @dev Supply tokens to a Uniswap V3 range and return the actual amounts consumed.
+    function _addLiquidity(ALMStorage storage $, int24 tickLower, int24 tickUpper, uint128 liquidity) internal returns (uint256 amount0, uint256 amount1) {
         if (liquidity > 0) {
             (amount0, amount1) = $.pool.mint(address(this), tickLower, tickUpper, liquidity, "");
         }
     }
 
-    /// @dev Burn `liquidity` from a position, collect all tokens + fees, then distribute the CDP fee share.
-    ///      Returns amounts burned (principal) and fee amounts after CDP split.
-    function _burnAndCollect(ALMStorage storage $, int24 tickLower, int24 tickUpper, uint128 liquidity)
+    /// @dev Collapse a Uniswap V3 range: burn the principal liquidity, sweep all
+    ///      owed tokens (principal + accrued swap fees), split the CDP portion
+    ///      and forward it to the Arcanum accumulator, then return the net amounts.
+    function _burnPosition(ALMStorage storage $, int24 tickLower, int24 tickUpper, uint128 liquidity)
         internal
         returns (uint256 burned0, uint256 burned1, uint256 fees0, uint256 fees1)
     {
@@ -540,69 +550,78 @@ contract Transmuter is ITransmuter, ERC20Upgradeable, PausableUpgradeable, Reent
         }
     }
 
-    /// @dev Remove all three positions' liquidity at once.
+    /// @dev Convenience overload — collapses all three positions (wide + base + limit).
     function _withdrawAllLiquidity(ALMStorage storage $) internal {
-        (uint128 wideLiq,,,,) = _position($, $.wideLower, $.wideUpper);
-        (uint128 baseLiq,,,,) = _position($, $.baseLower, $.baseUpper);
-        (uint128 limitLiq,,,,) = _position($, $.limitLower, $.limitUpper);
-
-        if (wideLiq > 0) _burnAndCollect($, $.wideLower, $.wideUpper, wideLiq);
-        if (baseLiq > 0) _burnAndCollect($, $.baseLower, $.baseUpper, baseLiq);
-        if (limitLiq > 0) _burnAndCollect($, $.limitLower, $.limitUpper, limitLiq);
+        _withdrawAllLiquidity($, true);
     }
 
-    /// @dev Compute and deploy the three positions at the current tick.
-    ///      Position bounds are calculated via TransmuterLib tick helpers.
+    /// @dev Remove positions' liquidity. If `includeLimit` is false the limit
+    ///      order stays deployed (used during the active rebalance second pass).
+    function _withdrawAllLiquidity(ALMStorage storage $, bool includeLimit) internal {
+        (uint128 wideLiq,,,,) = _readPosition($, $.wideLower, $.wideUpper);
+        (uint128 baseLiq,,,,) = _readPosition($, $.baseLower, $.baseUpper);
+
+        if (wideLiq > 0) _burnPosition($, $.wideLower, $.wideUpper, wideLiq);
+        if (baseLiq > 0) _burnPosition($, $.baseLower, $.baseUpper, baseLiq);
+
+        if (includeLimit) {
+            (uint128 limitLiq,,,,) = _readPosition($, $.limitLower, $.limitUpper);
+            if (limitLiq > 0) _burnPosition($, $.limitLower, $.limitUpper, limitLiq);
+        }
+    }
+
+    /// @dev Deploy all three tiers without an external swap (deposit / withdraw / passive rebalance).
     function _placePositions(ALMStorage storage $, int24 tick) internal {
+        ExternalRebalanceParams memory noSwap;
+        _placePositions($, tick, noSwap);
+    }
+
+    /// @dev Compute position bounds and deploy liquidity around the given tick.
+    ///      When `swapParams.swapper` is set, the residual token imbalance is routed
+    ///      through an external aggregator instead of being placed as a limit order.
+    ///      This two-path design lets the active rebalance execute a swap in the first
+    ///      pass and then cleanly redeploy all three tiers in the second pass.
+    function _placePositions(ALMStorage storage $, int24 tick, ExternalRebalanceParams memory swapParams) internal {
         (uint160 sqrtRatioX96,,,,,,) = $.pool.slot0();
-        int24 _tickSpacing = $.tickSpacing;
 
-        int24 tickFloor = TransmuterLib.floorTick(tick, _tickSpacing);
-        int24 tickCeil = tickFloor + _tickSpacing;
-        int24 _maxTick = $.maxTick;
-
-        $.wideLower = TransmuterLib.boundTick(tickFloor - $.wideLowerThreshold, _maxTick);
-        $.wideUpper = TransmuterLib.boundTick(tickCeil + $.wideUpperThreshold, _maxTick);
-        $.baseLower = TransmuterLib.boundTick(tickFloor - $.baseLowerThreshold, _maxTick);
-        $.baseUpper = TransmuterLib.boundTick(tickCeil + $.baseUpperThreshold, _maxTick);
+        (int24 wl, int24 wu, int24 bl, int24 bu, int24 tickFloor, int24 tickCeil) = TransmuterLib.computePositionBounds(
+            tick, $.tickSpacing, $.maxTick, $.wideLowerThreshold, $.wideUpperThreshold, $.baseLowerThreshold, $.baseUpperThreshold
+        );
+        $.wideLower = wl;
+        $.wideUpper = wu;
+        $.baseLower = bl;
+        $.baseUpper = bu;
 
         uint256 balance0 = getBalance0();
         uint256 balance1 = getBalance1();
 
         // 1. Wide range — allocated fraction of total liquidity
         if ($.wideRangeWeight > 0) {
-            uint128 wideLiq = TransmuterLib.liquidityForAmounts($.wideLower, $.wideUpper, balance0, balance1, sqrtRatioX96);
+            uint128 wideLiq = TransmuterLib.liquidityForAmounts(wl, wu, balance0, balance1, sqrtRatioX96);
             wideLiq = uint128((uint256(wideLiq) * $.wideRangeWeight) / HUNDRED_PERCENT);
-            (uint256 u0, uint256 u1) = _mintLiquidity($, $.wideLower, $.wideUpper, wideLiq);
+            (uint256 u0, uint256 u1) = _addLiquidity($, wl, wu, wideLiq);
             balance0 -= u0;
             balance1 -= u1;
         }
 
         // 2. Base range — all remaining liquidity that fits the range
         {
-            uint128 baseLiq = TransmuterLib.liquidityForAmounts($.baseLower, $.baseUpper, balance0, balance1, sqrtRatioX96);
-            (uint256 u0, uint256 u1) = _mintLiquidity($, $.baseLower, $.baseUpper, baseLiq);
+            uint128 baseLiq = TransmuterLib.liquidityForAmounts(bl, bu, balance0, balance1, sqrtRatioX96);
+            (uint256 u0, uint256 u1) = _addLiquidity($, bl, bu, baseLiq);
             balance0 -= u0;
             balance1 -= u1;
         }
 
-        // 3. Limit order — single-sided; placed on whichever side has more leftover
-        int24 bidLower = tickFloor - $.limitLowerThreshold;
-        int24 bidUpper = tickFloor;
-        int24 askLower = tickCeil;
-        int24 askUpper = tickCeil + $.limitUpperThreshold;
-
-        uint128 bidLiq = TransmuterLib.liquidityForAmounts(bidLower, bidUpper, balance0, balance1, sqrtRatioX96);
-        uint128 askLiq = TransmuterLib.liquidityForAmounts(askLower, askUpper, balance0, balance1, sqrtRatioX96);
-
-        if (bidLiq > askLiq) {
-            _mintLiquidity($, bidLower, bidUpper, bidLiq);
-            $.limitLower = bidLower;
-            $.limitUpper = bidUpper;
+        // 3. Route the leftover: external swap when an aggregator is provided,
+        //    otherwise absorb the residual as a single-sided limit order.
+        if (swapParams.swapper != address(0)) {
+            _executeAggregatorSwap($, swapParams);
         } else {
-            _mintLiquidity($, askLower, askUpper, askLiq);
-            $.limitLower = askLower;
-            $.limitUpper = askUpper;
+            (int24 ll, int24 lu, uint128 lliq) =
+                TransmuterLib.decideLimitOrder(tickFloor, tickCeil, $.limitLowerThreshold, $.limitUpperThreshold, balance0, balance1, sqrtRatioX96);
+            if (lliq > 0) _addLiquidity($, ll, lu, lliq);
+            $.limitLower = ll;
+            $.limitUpper = lu;
         }
 
         $.lastTick = tick;
@@ -612,8 +631,10 @@ contract Transmuter is ITransmuter, ERC20Upgradeable, PausableUpgradeable, Reent
     //               INTERNAL — EXTERNAL REBALANCE SWAP
     // ═══════════════════════════════════════════════════════════
 
-    /// @dev Execute the external swap for active rebalance, with slippage protection.
-    function _swapImbalance(ALMStorage storage $, ExternalRebalanceParams memory params) internal {
+    /// @dev Route a token swap through a whitelisted DEX aggregator with slippage guard.
+    ///      Approves exactly `sentAmount`, calls the aggregator, zeros any leftover
+    ///      approval, and verifies the received output meets `minRebalanceOut`.
+    function _executeAggregatorSwap(ALMStorage storage $, ExternalRebalanceParams memory params) internal {
         if (params.sentAmount == 0) revert AzothErrors.ZeroAmount();
         if (!$.allowedSwappers[params.swapper]) revert AzothErrors.NotAuthorized();
         if (params.swapper == address(this) || params.swapper == $.cdp || params.swapper == $.vault) {
@@ -634,18 +655,5 @@ contract Transmuter is ITransmuter, ERC20Upgradeable, PausableUpgradeable, Reent
 
         uint256 received = tokenOut.balanceOf(address(this)) - outBefore;
         if (received < params.minRebalanceOut) revert AzothErrors.SlippageExceeded();
-    }
-
-    // ═══════════════════════════════════════════════════════════
-    //                 INTERNAL — TWAP VALIDATION
-    // ═══════════════════════════════════════════════════════════
-
-    /// @dev Revert if the current spot tick deviates more than `maxTwapDeviation` from the TWAP.
-    ///      Prevents rebalancing when price is being actively manipulated.
-    function _checkTwap(ALMStorage storage $) internal view {
-        (, int24 tick,,,,,) = $.pool.slot0();
-        int24 twapTick = TransmuterLib.getTwap($.pool, $.twapDuration);
-        int24 deviation = tick > twapTick ? tick - twapTick : twapTick - tick;
-        if (deviation > $.maxTwapDeviation) revert AzothErrors.TwapDeviation();
     }
 }

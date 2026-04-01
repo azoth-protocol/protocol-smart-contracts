@@ -19,7 +19,7 @@ library ArcanumLib {
     /// @param accFeePerSupply Global accumulated fee per unit of supply, scaled by WAD.
     /// @param feeDebt         Supplier's recorded debt snapshot (prevents double-counting).
     /// @return pending        Unclaimed fee amount in native decimals.
-    function pendingFees(uint256 supplied, uint256 accFeePerSupply, uint256 feeDebt) internal pure returns (uint256 pending) {
+    function pendingFees(uint256 supplied, uint256 accFeePerSupply, uint256 feeDebt) external pure returns (uint256 pending) {
         if (supplied == 0) return 0;
         pending = (supplied * accFeePerSupply) / WAD - feeDebt;
     }
@@ -29,7 +29,7 @@ library ArcanumLib {
     /// @param supplied        Supplier's new balance after the operation.
     /// @param accFeePerSupply Current global accumulator.
     /// @return newFeeDebt     Updated debt snapshot.
-    function newFeeDebt(uint256 supplied, uint256 accFeePerSupply) internal pure returns (uint256) {
+    function newFeeDebt(uint256 supplied, uint256 accFeePerSupply) external pure returns (uint256) {
         return (supplied * accFeePerSupply) / WAD;
     }
 
@@ -42,7 +42,7 @@ library ArcanumLib {
     /// @param collValueUSD  Current USD value of posted ALM collateral (WAD).
     /// @param debtValueUSD  Current USD value of outstanding debt (WAD).
     /// @return cr           Collateral ratio in WAD (e.g. 1.5e18 = 150%).
-    function collateralRatio(uint256 collValueUSD, uint256 debtValueUSD) internal pure returns (uint256 cr) {
+    function collateralRatio(uint256 collValueUSD, uint256 debtValueUSD) external pure returns (uint256 cr) {
         if (debtValueUSD == 0) return type(uint256).max;
         cr = (collValueUSD * WAD) / debtValueUSD;
     }
@@ -52,7 +52,7 @@ library ArcanumLib {
     /// @param price          Stable-asset price in WAD.
     /// @param stableDecimals Native decimals of the stable token.
     /// @return usd           USD value in WAD.
-    function stableToUSD(uint256 amount, uint256 price, uint8 stableDecimals) internal pure returns (uint256 usd) {
+    function stableToUSD(uint256 amount, uint256 price, uint8 stableDecimals) external pure returns (uint256 usd) {
         usd = (amount * price) / (10 ** stableDecimals);
     }
 
@@ -76,7 +76,7 @@ library ArcanumLib {
         uint256 totalCollateral,
         uint256 liquidationBonus,
         uint256 bp
-    ) internal pure returns (uint256 almSharesToSeize) {
+    ) external pure returns (uint256 almSharesToSeize) {
         // Single-step: seizeValue = debtValueUSD * (bp + bonus) / bp
         // shares = seizeValue * totalCollateral / totalCollValueUSD
         // Combined to avoid intermediate precision loss:

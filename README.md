@@ -231,10 +231,14 @@ Capital is deployed across three concurrent Uniswap V3 positions:
 - Same as above: withdraws all, collects fees, splits 10/90, redeploys at current price
 - No swaps. Zero IL crystallization. Gas only (~$0.50 on L2)
 
-**Active** (emergency):
-- Triggered when positions go significantly out of range
-- Includes external swap to restore balance
-- TWAP check before and after prevents manipulation
+**Active** (keeper-triggered, when imbalance is significant):
+- Two-pass rebalance with an external aggregator swap:
+  1. Collapse all positions (wide + base + limit)
+  2. Deploy wide + base; route the residual token imbalance through a whitelisted DEX aggregator
+  3. TWAP integrity check after the swap
+  4. Pull back wide + base
+  5. Cleanly redeploy all three tiers from the now-balanced reserves
+- TWAP checked before and after to prevent manipulation
 
 ### TWAP Protection
 
@@ -280,12 +284,12 @@ Oracle is independent of pool price. Pool manipulation does not affect CR calcul
 
 | Contract | Proxy | Implementation |
 |----------|-------|----------------|
-| Pythia | `0x69730c72b1E6A33e6146F685E4EcFd92F07b53F7` | `0xa0e929a52829C3DF85516f7eDc57B2279936623a` |
-| Transmuter | `0xBA61CEFebE64e67Eda5cB5A505cced0E744583fF` | `0xdd8311dA57C4f3fD5C3ecAA1a0649B854d17dC87` |
-| Arcanum | `0x4db7502e2c31f51Ce3722352939f0aBa023B540C` | `0x6C8Af1A3DDAa858df5b576E07b58d26De6ac7487` |
-| Athanor | `0x4b1F9DB3515704Ff33358D36731fa0F5A76a4739` | `0xfa85aC46007624034271ec722FFbBeA54683Bdc1` |
-| Quintessence | `0x4c4e1CFBfa80A518c89E541FFD8623a011A65Ae3` | `0xc992e09ce8AF5A40c2cB34D9bcf8D6a6c2378291` |
-| AzothLens (immutable) | — | `0x195474E87F2EB7041e30C1DE41C3C8Cdd1711840` |
+| Pythia | `0xA5523BA015476c7A25c48F7F54b6B8fE19D22169` | `0x736D236d01C912999124E496B68c0212db24E556` |
+| Transmuter | `0xF923Fb21ecF2073fC47bb057E62Ef4506C0c6D5F` | `0x2F92b92F8BCF62420F606158599DE495fffBEF30` |
+| Arcanum | `0x50f58D166436747445aAA22A66945a471199BA87` | `0xd85c1B49C0a7316D395bBd59C2d4caBC8e4B35B0` |
+| Athanor | `0xF24927d3A77a843E3aA322466d768F03a169C7eA` | `0xdeea71Bbb9652546Cb419826167b7f6fb9764a67` |
+| Quintessence | `0x89d67f05BF8d993d7Cbc991539709B09524eA0F9` | `0x7a5Bd8C6B95736cF49Ea0eB9c2C0c2315534f449` |
+| AzothLens (immutable) | — | `0x3408Ebf458D87F5f5d554A8520c78Aa9Bd1D9A44` |
 
 ### External Dependencies
 
@@ -360,12 +364,12 @@ test/
 
 ### Library Design
 
-All library functions are `internal` — compiled directly into the calling contract, so there is no extra gas cost from DELEGATECALL. Each library is purely stateless; state is always owned by the contract and passed as arguments.
+All library functions are `external` — deployed as separate contracts and called via DELEGATECALL. This reduces the bytecode size of calling contracts at a small gas overhead. Each library is purely stateless; state is always owned by the contract and passed as arguments.
 
 | Library | Extracted Functions |
 |---------|-------------------|
-| **AthanorLib** | `totalEquityUSD`, `toStableAmount`, `stableToVolatileMin`, `sortAmounts`, `unsortAmounts`, `calcRepayShares` |
-| **TransmuterLib** | `calcSharesAndAmounts`, `liquidityForAmounts`, `amountsForLiquidity`, `getAmount0/1`, `floorTick`, `boundTick`, `getTwap` |
+| **AthanorLib** | `totalEquityUSD`, `toStableAmount`, `stableToVolatileMin`, `sortAmounts`, `unsortAmounts`, `calcRepayShares`, `calcDebtCoverMaxIn`, `calcProportionalUnwind`, `calcExpectedALMOut` |
+| **TransmuterLib** | `calcSharesAndAmounts`, `liquidityForAmounts`, `amountsForLiquidity`, `floorTick`, `boundTick`, `checkTwap`, `computeTotalAmounts`, `computePositionBounds`, `decideLimitOrder` |
 | **ArcanumLib** | `pendingFees`, `newFeeDebt`, `collateralRatio`, `stableToUSD`, `calcSeizeAmount` |
 | **PythiaLib** | `validateAnswer`, `normalizePrice`, `tokenValueUSD` |
 
@@ -373,7 +377,7 @@ All library functions are `internal` — compiled directly into the calling cont
 
 ## Testing
 
-All 164 tests run against an **Arbitrum mainnet fork** pinned at block `445441371`. Tests verify end-to-end protocol mechanics including fee distribution, share price volatility, rebalancing, router routing, price scenarios, and security properties.
+All 211 tests run against an **Arbitrum mainnet fork** pinned at block `445441371`. Tests verify end-to-end protocol mechanics including fee distribution, share price volatility, rebalancing, router routing, price scenarios, and security properties.
 
 ### Setup
 
@@ -410,7 +414,7 @@ source .env && forge test --match-test test_depositAndWithdraw -vvv
 source .env && forge test --gas-report
 ```
 
-### 164 Tests Across 14 Suites
+### 211 Tests Across 15 Suites
 
 | Suite | Tests | Coverage |
 |-------|-------|----------|
@@ -421,6 +425,7 @@ source .env && forge test --gas-report
 | **unit/Quintessence.t.sol** | 16 | Pool registration, routing, deactivation, CR management, multi-pool |
 | **unit/FeeAccounting.t.sol** | 12 | Unclaimed fees, CDP fee split, compounding, profitability, upgrade safety |
 | **unit/AzothLens.t.sol** | 26 | Pool data, positions, fees, share price monotonic increase, portfolio |
+| **debug/DebugActiveRebalance.t.sol** | 47 | Passive & active rebalance (two-pass), fee distribution, value preservation, setters, edge cases |
 | **integration/Security.t.sol** | 15 | TWAP protection, oracle independence, access control, donation attacks |
 | **integration/PriceScenarios.t.sol** | 10 | Sell/buy pressure, volatile markets, fees + price drop, position re-centering |
 | **integration/RealWorldSimulation.t.sol** | 9 | Multi-cycle fee accrual, APY, protocol growth, fairness |
@@ -453,12 +458,15 @@ test_feeDist_90_10_split()
 
 #### Rebalancing Mechanics
 ```solidity
-test_rebalance_passive_vs_active()
-- Passive: removes/redeploys limit orders if imbalance >20%
-  - No swaps, zero IL crystal, ~$0.50 gas
-- Active: full redeploy with swap to 50/50 ratio
-  - Emergency only, crystallizes all IL
-  - Validates TWAP before/after to prevent manipulation
+test_passiveRebalance_withFees()
+- Passive: withdraws all positions, collects + compounds fees, redeploys at current price
+  - No swaps, zero IL crystallization, ~$0.50 gas on L2
+
+test_activeRebalance_baseLiquidityIncreases()
+- Active (two-pass): collapse all → deploy wide+base+swap residual → TWAP check
+  → pull back wide+base → redeploy all three tiers with balanced reserves
+  - Swap via whitelisted aggregator; TWAP verified before and after
+  - Base liquidity increases, limit shrinks (imbalance corrected)
 ```
 
 #### Collateral Ratio Safety

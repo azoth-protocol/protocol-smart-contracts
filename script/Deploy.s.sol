@@ -33,17 +33,17 @@ contract Deploy is Script {
     address constant SWAP_ROUTER = 0x68b3465833fb72A70ecDF485E0e4C7bD8665Fc45; // Uniswap SwapRouter02
 
     // ─── Transmuter (ALM) Config ──────────────────────────────
-    int24 constant BASE_LOWER_THRESHOLD = 2230; // ~20% below current tick
-    int24 constant BASE_UPPER_THRESHOLD = 4050; // ~50% above current tick
-    int24 constant WIDE_LOWER_THRESHOLD = 5310; // ~70% below current tick
-    int24 constant WIDE_UPPER_THRESHOLD = 5310; // ~70% above current tick
+    int24 constant BASE_LOWER_THRESHOLD = 4310; // -35% below current tick
+    int24 constant BASE_UPPER_THRESHOLD = 3000; // +35% above current tick
+    int24 constant WIDE_LOWER_THRESHOLD = 6930; // -50% below current tick
+    int24 constant WIDE_UPPER_THRESHOLD = 4050; // +50% above current tick
     int24 constant LIMIT_LOWER_THRESHOLD = 1130; // ~12% below current tick
     int24 constant LIMIT_UPPER_THRESHOLD = 1130; // ~12% above current tick
     uint24 constant WIDE_RANGE_WEIGHT = 100_000; // 10% of liquidity to wide range
     uint24 constant CDP_FEE_SHARE = 100_000; // 10% of USDC fees → CDP suppliers
     uint32 constant REBALANCE_PERIOD = 3600; // 1 hour minimum between rebalances
-    int24 constant MAX_TWAP_DEVIATION = 500; // ~2.5% max spot-vs-TWAP deviation
-    uint32 constant TWAP_DURATION = 600; // 10 minute TWAP lookback
+    int24 constant MAX_TWAP_DEVIATION = 50; // 0.5% max spot-vs-TWAP deviation
+    uint32 constant TWAP_DURATION = 60; // 1 minute TWAP lookback
 
     // ─── Arcanum (CDP) Config ─────────────────────────────────
     uint256 constant LIQUIDATION_CR = 1.05e18; // 130% minimum CR
@@ -64,8 +64,8 @@ contract Deploy is Script {
         // ═══════════════════════════════════════════════════════
         Pythia pythiaImpl = new Pythia();
         Pythia pythia = Pythia(address(new ERC1967Proxy(address(pythiaImpl), abi.encodeCall(Pythia.initialize, (owner)))));
-        pythia.setOracle(WETH, ETH_USD_FEED, 86400, 18);
-        pythia.setOracle(USDC, USDC_USD_FEED, 86400, STABLE_DECIMALS);
+        pythia.setOracle(WETH, ETH_USD_FEED, 86400 * 2, 18);
+        pythia.setOracle(USDC, USDC_USD_FEED, 86400 * 2, STABLE_DECIMALS);
 
         console.log("Pythia impl:", address(pythiaImpl));
         console.log("Pythia proxy:", address(pythia));
