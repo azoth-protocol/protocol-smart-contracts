@@ -6,6 +6,7 @@ import { ERC1967Proxy } from "@openzeppelin/contracts/proxy/ERC1967/ERC1967Proxy
 import { IERC20 } from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 
 import { AzothConfig } from "../src/core/registry/AzothConfig.sol";
+import { IAzothConfig } from "../src/interfaces/IAzothConfig.sol";
 import { AzothALM } from "../src/core/engine/AzothALM.sol";
 import { AzothCDP } from "../src/core/lending/AzothCDP.sol";
 import { AzothHub } from "../src/core/hub/AzothHub.sol";
@@ -43,105 +44,97 @@ contract Deploy is Script {
 
         vm.startBroadcast(pk);
 
-        // ═══════════════════════════════════════════════════════════
-        //  1. Deploy AzothConfig (proxy)
-        // ═══════════════════════════════════════════════════════════
-        AzothConfig configImpl = new AzothConfig();
-        AzothConfig config = AzothConfig(address(new ERC1967Proxy(address(configImpl), abi.encodeCall(AzothConfig.initialize, (deployer)))));
-        console.log("AzothConfig:", address(config));
-
-        // ═══════════════════════════════════════════════════════════
-        //  2. Deploy AzothHub (proxy)
-        // ═══════════════════════════════════════════════════════════
-        AzothHub hubImpl = new AzothHub();
-        AzothHub hub = AzothHub(address(new ERC1967Proxy(address(hubImpl), abi.encodeCall(AzothHub.initialize, (address(config))))));
-        console.log("AzothHub:", address(hub));
-
-        // ═══════════════════════════════════════════════════════════
-        //  3. Pre-compute ALM & CDP proxy addresses
-        // ═══════════════════════════════════════════════════════════
+        AzothConfig config;
+        AzothHub hub;
         bytes32 poolId = keccak256(abi.encodePacked(UNI_POOL));
-        uint64 nonce = vm.getNonce(deployer);
-        address predictedAlm = vm.computeCreateAddress(deployer, nonce);
-        address predictedCdp = vm.computeCreateAddress(deployer, nonce + 1);
+        AzothALM alm;
+        AzothCDP cdp;
 
-        // ═══════════════════════════════════════════════════════════
-        //  4. Register pool (with predicted ALM/CDP addresses)
-        // ═══════════════════════════════════════════════════════════
-        config.registerPool(
-            UNI_POOL,
-            WETH,
-            USDC,
-            predictedAlm,
-            predictedCdp,
-            address(0), // engineViewer (set later)
-            address(0), // lendingViewer (set later)
-            FEED_ETH,
-            FEED_USDC,
-            WIDE_RANGE,
-            BASE_RANGE,
-            LIMIT_RANGE,
-            WIDE_WEIGHT
-        );
+        {
+            // 1. Deploy AzothConfig (proxy)
+            AzothConfig configImpl = new AzothConfig();
+            config = AzothConfig(address(new ERC1967Proxy(address(configImpl), abi.encodeCall(AzothConfig.initialize, (deployer)))));
+            console.log("AzothConfig:", address(config));
 
-        // ═══════════════════════════════════════════════════════════
-        //  5. Deploy AzothALM (proxy)
-        // ═══════════════════════════════════════════════════════════
-        AzothALM almImpl = new AzothALM();
-        AzothALM alm = AzothALM(
-            address(new ERC1967Proxy(address(almImpl), abi.encodeCall(AzothALM.initialize, (address(config), poolId, "Azoth ALM WETH/USDC", "azALM"))))
-        );
-        require(address(alm) == predictedAlm, "ALM address mismatch");
-        console.log("AzothALM:", address(alm));
+            // 2. Deploy AzothHub (proxy)
+            AzothHub hubImpl = new AzothHub();
+            hub = AzothHub(address(new ERC1967Proxy(address(hubImpl), abi.encodeCall(AzothHub.initialize, (address(config))))));
+            console.log("AzothHub:", address(hub));
+        }
 
-        // ═══════════════════════════════════════════════════════════
-        //  6. Deploy AzothCDP (proxy)
-        // ═══════════════════════════════════════════════════════════
-        AzothCDP cdpImpl = new AzothCDP();
-        AzothCDP cdp = AzothCDP(
-            address(new ERC1967Proxy(address(cdpImpl), abi.encodeCall(AzothCDP.initialize, (address(config), poolId, USDC, "Azoth CDP USDC", "azCDP"))))
-        );
-        require(address(cdp) == predictedCdp, "CDP address mismatch");
-        console.log("AzothCDP:", address(cdp));
+        {
+            // 3. Pre-compute ALM & CDP proxy addresses
+            uint64 nonce = vm.getNonce(deployer);
+            address predictedAlm = vm.computeCreateAddress(deployer, nonce);
+            address predictedCdp = vm.computeCreateAddress(deployer, nonce + 1);
 
-        // ═══════════════════════════════════════════════════════════
-        //  7. Deploy viewers (immutable, not proxied)
-        // ═══════════════════════════════════════════════════════════
-        EngineViewer engineViewer = new EngineViewer(address(alm), UNI_POOL, address(config), poolId);
-        LendingViewer lendingViewer = new LendingViewer(address(cdp), address(config), poolId);
-        HubViewer hubViewer = new HubViewer(address(hub), address(config));
-        AzothLens lens = new AzothLens(address(config), address(hubViewer));
+            // 4. Register pool
+            config.registerPool(
+                IAzothConfig.RegisterPoolParams({
+                    uniPool: UNI_POOL,
+                    volatile: WETH,
+                    stable: USDC,
+                    engine: predictedAlm,
+                    lending: predictedCdp,
+                    engineViewer: address(0),
+                    lendingViewer: address(0),
+                    feedVolatile: FEED_ETH,
+                    feedStable: FEED_USDC,
+                    wideRangeTicks: WIDE_RANGE,
+                    baseRangeTicks: BASE_RANGE,
+                    limitRangeTicks: LIMIT_RANGE,
+                    wideWeightBps: WIDE_WEIGHT
+                })
+            );
 
-        console.log("EngineViewer:", address(engineViewer));
-        console.log("LendingViewer:", address(lendingViewer));
-        console.log("HubViewer:", address(hubViewer));
-        console.log("AzothLens:", address(lens));
+            // 5. Deploy AzothALM (proxy)
+            AzothALM almImpl = new AzothALM();
+            alm = AzothALM(
+                address(new ERC1967Proxy(address(almImpl), abi.encodeCall(AzothALM.initialize, (address(config), poolId, "Azoth ALM WETH/USDC", "azALM"))))
+            );
+            require(address(alm) == predictedAlm, "ALM address mismatch");
+            console.log("AzothALM:", address(alm));
 
-        // ═══════════════════════════════════════════════════════════
-        //  8. Configure registry
-        // ═══════════════════════════════════════════════════════════
+            // 6. Deploy AzothCDP (proxy)
+            AzothCDP cdpImpl = new AzothCDP();
+            cdp = AzothCDP(
+                address(new ERC1967Proxy(address(cdpImpl), abi.encodeCall(AzothCDP.initialize, (address(config), poolId, USDC, "Azoth CDP USDC", "azCDP"))))
+            );
+            require(address(cdp) == predictedCdp, "CDP address mismatch");
+            console.log("AzothCDP:", address(cdp));
+        }
+
+        {
+            // 7. Deploy viewers
+            EngineViewer engineViewer = new EngineViewer(address(alm), UNI_POOL, address(config), poolId);
+            LendingViewer lendingViewer = new LendingViewer(address(cdp), address(config), poolId);
+            HubViewer hubViewer = new HubViewer(address(hub), address(config));
+            AzothLens lens = new AzothLens(address(config), address(hubViewer));
+
+            console.log("EngineViewer:", address(engineViewer));
+            console.log("LendingViewer:", address(lendingViewer));
+            console.log("HubViewer:", address(hubViewer));
+            console.log("AzothLens:", address(lens));
+        }
+
+        // 8. Configure registry
         config.setHub(address(hub));
         config.setTreasury(deployer);
         config.setKeeper(deployer, true);
         config.setSwapRouter(SWAP_ROUTER, true);
 
-        // ═══════════════════════════════════════════════════════════
-        //  9. Seed CDP with 30 USDC
-        // ═══════════════════════════════════════════════════════════
+        // 9. Seed CDP with 30 USDC
         IERC20(USDC).approve(address(cdp), SEED_USDC);
         cdp.deposit(SEED_USDC, deployer);
         console.log("Seeded CDP with 30 USDC");
 
-        // ═══════════════════════════════════════════════════════════
-        //  10. Deposit 0.005 WETH into vault (open position via Hub)
-        // ═══════════════════════════════════════════════════════════
+        // 10. Deposit 0.005 WETH via Hub
         IERC20(WETH).approve(address(hub), SEED_WETH);
         hub.open(poolId, SEED_WETH, 0);
         console.log("Deposited 0.005 WETH via Hub");
 
         vm.stopBroadcast();
 
-        // ─── Summary ─────────────────────────────────────────────
         console.log("");
         console.log("=== Deployment Complete ===");
         console.log("Pool ID:", vm.toString(poolId));

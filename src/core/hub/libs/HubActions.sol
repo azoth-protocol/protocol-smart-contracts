@@ -93,45 +93,43 @@ library HubActions {
         IAzothHub.Stake memory stake = stakes[msg.sender][poolId];
         if (stake.almHeld == 0) revert NoPosition();
 
-        IAzothConfig.PoolEntry memory pool = s.config.getPool(poolId);
-        IERC20 volatile_ = IERC20(pool.volatile);
-        IERC20 stable_ = IERC20(pool.stable);
-        IAzothALM alm = IAzothALM(pool.engine);
-        IAzothCDP cdp = IAzothCDP(pool.lending);
-
-        // Unlock ALM from CDP -> ALM flows to Hub
-        cdp.unlockCollateral(msg.sender, stake.almHeld);
-
-        // Remove liquidity -> volatile + stable flow to Hub
-        IERC20(address(alm)).forceApprove(address(alm), stake.almHeld);
-        (uint256 gotA, uint256 gotB) = alm.removeLiquidity(stake.almHeld, 0, 0, address(this));
-
-        // Repay debt — use all available stable, cap at actual debt
+        uint256 remainingVolatile;
+        uint256 remainingStable;
         uint256 debtToRepay = stake.stableDebt;
-        uint256 stableForDebt = gotB < debtToRepay ? gotB : debtToRepay;
 
-        // If LP proceeds don't cover the full debt, pull shortfall from user (Finding #3)
-        uint256 debtRemaining = debtToRepay - stableForDebt;
-        if (debtRemaining > 0) {
-            stable_.safeTransferFrom(msg.sender, address(this), debtRemaining);
-            stableForDebt = debtToRepay;
+        {
+            IAzothConfig.PoolEntry memory pool = s.config.getPool(poolId);
+            IAzothALM alm = IAzothALM(pool.engine);
+            IAzothCDP cdp = IAzothCDP(pool.lending);
+
+            cdp.unlockCollateral(msg.sender, stake.almHeld);
+
+            IERC20(address(alm)).forceApprove(address(alm), stake.almHeld);
+            (uint256 gotA, uint256 gotB) = alm.removeLiquidity(stake.almHeld, 0, 0, address(this));
+
+            uint256 stableForDebt = gotB < debtToRepay ? gotB : debtToRepay;
+
+            // If LP proceeds don't cover the full debt, pull shortfall from user
+            uint256 debtRemaining = debtToRepay - stableForDebt;
+            if (debtRemaining > 0) {
+                IERC20(pool.stable).safeTransferFrom(msg.sender, address(this), debtRemaining);
+                stableForDebt = debtToRepay;
+            }
+
+            if (stableForDebt > 0) {
+                IERC20(pool.stable).forceApprove(address(cdp), stableForDebt);
+                cdp.settleDebt(msg.sender, stableForDebt);
+            }
+
+            remainingVolatile = gotA;
+            remainingStable = gotB > debtToRepay ? gotB - debtToRepay : 0;
+
+            if (remainingVolatile < minVolatileOut) revert SlippageVolatile();
+
+            if (remainingVolatile > 0) IERC20(pool.volatile).safeTransfer(msg.sender, remainingVolatile);
+            if (remainingStable > 0) IERC20(pool.stable).safeTransfer(msg.sender, remainingStable);
         }
 
-        if (stableForDebt > 0) {
-            stable_.forceApprove(address(cdp), stableForDebt);
-            cdp.settleDebt(msg.sender, stableForDebt);
-        }
-
-        // Transfer remaining tokens to user
-        uint256 remainingVolatile = gotA;
-        uint256 remainingStable = gotB > debtToRepay ? gotB - debtToRepay : 0;
-
-        if (remainingVolatile < minVolatileOut) revert SlippageVolatile();
-
-        if (remainingVolatile > 0) volatile_.safeTransfer(msg.sender, remainingVolatile);
-        if (remainingStable > 0) stable_.safeTransfer(msg.sender, remainingStable);
-
-        // Clear stake
         uint256 deposited = stake.depositedVolatile;
         delete stakes[msg.sender][poolId];
         unchecked {
@@ -156,40 +154,37 @@ library HubActions {
         if (stake.almHeld == 0) revert NoPosition();
         if (almToRemove == 0 || almToRemove >= stake.almHeld) revert InvalidAmount();
 
-        IAzothConfig.PoolEntry memory pool = s.config.getPool(poolId);
-        IERC20 volatile_ = IERC20(pool.volatile);
-        IERC20 stable_ = IERC20(pool.stable);
-        IAzothALM alm = IAzothALM(pool.engine);
-        IAzothCDP cdp = IAzothCDP(pool.lending);
+        uint256 gotA;
+        uint256 debtPortion;
+        uint256 origDebtPerAlm;
+        {
+            IAzothConfig.PoolEntry memory pool = s.config.getPool(poolId);
+            IAzothALM alm = IAzothALM(pool.engine);
+            IAzothCDP cdp = IAzothCDP(pool.lending);
 
-        // Unlock the portion of ALM from CDP
-        cdp.unlockCollateral(msg.sender, almToRemove);
+            cdp.unlockCollateral(msg.sender, almToRemove);
 
-        // Remove liquidity for the portion
-        IERC20(address(alm)).forceApprove(address(alm), almToRemove);
-        (uint256 gotA, uint256 gotB) = alm.removeLiquidity(almToRemove, 0, 0, address(this));
+            IERC20(address(alm)).forceApprove(address(alm), almToRemove);
+            uint256 gotB;
+            (gotA, gotB) = alm.removeLiquidity(almToRemove, 0, 0, address(this));
 
-        // Proportional debt repayment
-        uint256 origDebtPerAlm = stake.stableDebt * 1e18 / stake.almHeld;
-        uint256 debtPortion = stake.stableDebt * almToRemove / stake.almHeld;
-        if (debtPortion > 0 && gotB >= debtPortion) {
-            stable_.forceApprove(address(cdp), debtPortion);
-            cdp.settleDebt(msg.sender, debtPortion);
-        } else if (debtPortion > 0) {
-            // Repay what we can
-            stable_.forceApprove(address(cdp), gotB);
-            cdp.settleDebt(msg.sender, gotB);
-            debtPortion = gotB;
+            origDebtPerAlm = stake.stableDebt * 1e18 / stake.almHeld;
+            debtPortion = stake.stableDebt * almToRemove / stake.almHeld;
+            if (debtPortion > 0 && gotB >= debtPortion) {
+                IERC20(pool.stable).forceApprove(address(cdp), debtPortion);
+                cdp.settleDebt(msg.sender, debtPortion);
+            } else if (debtPortion > 0) {
+                IERC20(pool.stable).forceApprove(address(cdp), gotB);
+                cdp.settleDebt(msg.sender, gotB);
+                debtPortion = gotB;
+            }
+
+            if (gotA < minVolatileOut) revert SlippageVolatile();
+            if (gotA > 0) IERC20(pool.volatile).safeTransfer(msg.sender, gotA);
+            uint256 remainingStable = gotB - debtPortion;
+            if (remainingStable > 0) IERC20(pool.stable).safeTransfer(msg.sender, remainingStable);
         }
 
-        // Transfer remaining tokens to user
-        uint256 remainingStable = gotB - debtPortion;
-        if (gotA < minVolatileOut) revert SlippageVolatile();
-
-        if (gotA > 0) volatile_.safeTransfer(msg.sender, gotA);
-        if (remainingStable > 0) stable_.safeTransfer(msg.sender, remainingStable);
-
-        // Update stake proportionally
         uint256 volReduction = stake.depositedVolatile * almToRemove / stake.almHeld;
         stake.depositedVolatile -= volReduction;
         stake.stableDebt -= debtPortion;

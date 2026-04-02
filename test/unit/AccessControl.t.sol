@@ -6,6 +6,7 @@ import { AzothTestBase } from "../AzothTestBase.sol";
 import { EngineRebalancer } from "../../src/core/engine/libs/EngineRebalancer.sol";
 import { AzothALM } from "../../src/core/engine/AzothALM.sol";
 import { AzothCDP } from "../../src/core/lending/AzothCDP.sol";
+import { IAzothConfig } from "../../src/interfaces/IAzothConfig.sol";
 
 contract AccessControlTest is AzothTestBase {
     // ─── Helpers ─────────────────────────────────────────────────────
@@ -289,19 +290,21 @@ contract AccessControlTest is AzothTestBase {
         vm.prank(alice);
         vm.expectRevert();
         config.registerPool(
-            address(0xdead), // fake uniPool
-            address(0), // volatile
-            address(0), // stable
-            address(0xdead), // engine
-            address(0xdead), // lending
-            address(0), // engineViewer
-            address(0), // lendingViewer
-            FEED_ETH_USD,
-            FEED_USDC_USD,
-            WIDE_RANGE_TICKS,
-            BASE_RANGE_TICKS,
-            LIMIT_RANGE_TICKS,
-            WIDE_WEIGHT_BPS
+            IAzothConfig.RegisterPoolParams({
+                uniPool: address(0xdead),
+                volatile: address(0),
+                stable: address(0),
+                engine: address(0xdead),
+                lending: address(0xdead),
+                engineViewer: address(0),
+                lendingViewer: address(0),
+                feedVolatile: FEED_ETH_USD,
+                feedStable: FEED_USDC_USD,
+                wideRangeTicks: WIDE_RANGE_TICKS,
+                baseRangeTicks: BASE_RANGE_TICKS,
+                limitRangeTicks: LIMIT_RANGE_TICKS,
+                wideWeightBps: WIDE_WEIGHT_BPS
+            })
         );
     }
 

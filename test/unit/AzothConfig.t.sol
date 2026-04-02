@@ -166,19 +166,21 @@ contract AzothConfigTest is AzothTestBase {
         emit IAzothConfig.PoolRegistered(bytes32(0), UNI_POOL, address(alm), address(cdp), WETH, USDC);
 
         freshConfig.registerPool(
-            UNI_POOL,
-            WETH,
-            USDC,
-            address(alm),
-            address(cdp),
-            address(0),
-            address(0),
-            FEED_ETH_USD,
-            FEED_USDC_USD,
-            WIDE_RANGE_TICKS,
-            BASE_RANGE_TICKS,
-            LIMIT_RANGE_TICKS,
-            WIDE_WEIGHT_BPS
+            IAzothConfig.RegisterPoolParams({
+                uniPool: UNI_POOL,
+                volatile: WETH,
+                stable: USDC,
+                engine: address(alm),
+                lending: address(cdp),
+                engineViewer: address(0),
+                lendingViewer: address(0),
+                feedVolatile: FEED_ETH_USD,
+                feedStable: FEED_USDC_USD,
+                wideRangeTicks: WIDE_RANGE_TICKS,
+                baseRangeTicks: BASE_RANGE_TICKS,
+                limitRangeTicks: LIMIT_RANGE_TICKS,
+                wideWeightBps: WIDE_WEIGHT_BPS
+            })
         );
     }
 
@@ -186,19 +188,21 @@ contract AzothConfigTest is AzothTestBase {
         vm.prank(attacker);
         vm.expectRevert();
         config.registerPool(
-            address(0xdead),
-            address(0),
-            address(0),
-            address(alm),
-            address(cdp),
-            address(0),
-            address(0),
-            FEED_ETH_USD,
-            FEED_USDC_USD,
-            WIDE_RANGE_TICKS,
-            BASE_RANGE_TICKS,
-            LIMIT_RANGE_TICKS,
-            WIDE_WEIGHT_BPS
+            IAzothConfig.RegisterPoolParams({
+                uniPool: address(0xdead),
+                volatile: address(0),
+                stable: address(0),
+                engine: address(alm),
+                lending: address(cdp),
+                engineViewer: address(0),
+                lendingViewer: address(0),
+                feedVolatile: FEED_ETH_USD,
+                feedStable: FEED_USDC_USD,
+                wideRangeTicks: WIDE_RANGE_TICKS,
+                baseRangeTicks: BASE_RANGE_TICKS,
+                limitRangeTicks: LIMIT_RANGE_TICKS,
+                wideWeightBps: WIDE_WEIGHT_BPS
+            })
         );
     }
 
@@ -206,19 +210,21 @@ contract AzothConfigTest is AzothTestBase {
         vm.prank(deployer);
         vm.expectRevert(AzothConfig.PoolExists.selector);
         config.registerPool(
-            UNI_POOL,
-            WETH,
-            USDC,
-            address(alm),
-            address(cdp),
-            address(0),
-            address(0),
-            FEED_ETH_USD,
-            FEED_USDC_USD,
-            WIDE_RANGE_TICKS,
-            BASE_RANGE_TICKS,
-            LIMIT_RANGE_TICKS,
-            WIDE_WEIGHT_BPS
+            IAzothConfig.RegisterPoolParams({
+                uniPool: UNI_POOL,
+                volatile: WETH,
+                stable: USDC,
+                engine: address(alm),
+                lending: address(cdp),
+                engineViewer: address(0),
+                lendingViewer: address(0),
+                feedVolatile: FEED_ETH_USD,
+                feedStable: FEED_USDC_USD,
+                wideRangeTicks: WIDE_RANGE_TICKS,
+                baseRangeTicks: BASE_RANGE_TICKS,
+                limitRangeTicks: LIMIT_RANGE_TICKS,
+                wideWeightBps: WIDE_WEIGHT_BPS
+            })
         );
     }
 
@@ -229,19 +235,21 @@ contract AzothConfigTest is AzothTestBase {
 
         vm.expectRevert(AzothConfig.WideTickAlign.selector);
         freshConfig.registerPool(
-            UNI_POOL,
-            WETH,
-            USDC,
-            address(alm),
-            address(cdp),
-            address(0),
-            address(0),
-            FEED_ETH_USD,
-            FEED_USDC_USD,
-            5313, // misaligned wide
-            BASE_RANGE_TICKS,
-            LIMIT_RANGE_TICKS,
-            WIDE_WEIGHT_BPS
+            IAzothConfig.RegisterPoolParams({
+                uniPool: UNI_POOL,
+                volatile: WETH,
+                stable: USDC,
+                engine: address(alm),
+                lending: address(cdp),
+                engineViewer: address(0),
+                lendingViewer: address(0),
+                feedVolatile: FEED_ETH_USD,
+                feedStable: FEED_USDC_USD,
+                wideRangeTicks: 5313,
+                baseRangeTicks: BASE_RANGE_TICKS,
+                limitRangeTicks: LIMIT_RANGE_TICKS,
+                wideWeightBps: WIDE_WEIGHT_BPS
+            })
         );
     }
 
@@ -252,19 +260,21 @@ contract AzothConfigTest is AzothTestBase {
 
         vm.expectRevert(AzothConfig.WideGtBase.selector);
         freshConfig.registerPool(
-            UNI_POOL,
-            WETH,
-            USDC,
-            address(alm),
-            address(cdp),
-            address(0),
-            address(0),
-            FEED_ETH_USD,
-            FEED_USDC_USD,
-            BASE_RANGE_TICKS, // wide == base
-            BASE_RANGE_TICKS,
-            LIMIT_RANGE_TICKS,
-            WIDE_WEIGHT_BPS
+            IAzothConfig.RegisterPoolParams({
+                uniPool: UNI_POOL,
+                volatile: WETH,
+                stable: USDC,
+                engine: address(alm),
+                lending: address(cdp),
+                engineViewer: address(0),
+                lendingViewer: address(0),
+                feedVolatile: FEED_ETH_USD,
+                feedStable: FEED_USDC_USD,
+                wideRangeTicks: BASE_RANGE_TICKS,
+                baseRangeTicks: BASE_RANGE_TICKS,
+                limitRangeTicks: LIMIT_RANGE_TICKS,
+                wideWeightBps: WIDE_WEIGHT_BPS
+            })
         );
     }
 

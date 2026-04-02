@@ -182,41 +182,30 @@ contract LendingViewer is ILendingViewer {
 
         IAzothConfig.PoolEntry memory pool = config.getPool(poolId);
         uint256 stabPrice = PriceFetcher.readUSD(pool.feedStable);
-        uint8 stableDec = _stableDecimals();
-        uint24 liqThresholdBps = config.liquidationThresholdBps();
-
-        // Compute current ALM price and its volatile component
-        IAzothALM engine = IAzothALM(pool.engine);
-        (uint256 holdA, uint256 holdB) = engine.totalHoldings();
-        uint256 supply = IERC20(address(engine)).totalSupply();
-        if (supply == 0) return type(uint256).max;
-
         uint256 volPrice = PriceFetcher.readUSD(pool.feedVolatile);
 
-        // Value of volatile holdings per ALM token (WAD-scaled)
-        uint256 volValuePerALM = TokenMath.normalize(holdA, pool.decimalsVolatile) * volPrice / (1e18 * supply / 1e18);
-        // Simplification: stable part of ALM doesn't depend on volatile price
-        uint256 stabValuePerALM = TokenMath.normalize(holdB, pool.decimalsStable) * stabPrice / (1e18 * supply / 1e18);
+        uint256 volValuePerALM;
+        uint256 stabValuePerALM;
+        {
+            IAzothALM engine = IAzothALM(pool.engine);
+            (uint256 holdA, uint256 holdB) = engine.totalHoldings();
+            uint256 supply = IERC20(address(engine)).totalSupply();
+            if (supply == 0) return type(uint256).max;
 
-        // At liquidation threshold:
-        // collateralALM * almPrice_at_liq * liqThresholdBps / 10000 = owedValueUSD
-        // almPrice_at_liq = stabValuePerALM + volValuePerALM * (triggerVolPrice / currentVolPrice)
-        // Solving for triggerVolPrice:
-        uint256 owedValueUSD = TokenMath.normalize(owedStable, stableDec) * stabPrice / 1e18;
-        uint256 requiredCollateralUSD = owedValueUSD * 10000 / uint256(liqThresholdBps);
-
-        // requiredCollateralUSD = collateralALM * (stabValuePerALM + volValuePerALM * triggerPrice / volPrice) / 1e18
-        // collateralALM * stabValuePerALM / 1e18 is the stable portion of collateral
-        uint256 stablePortion = collateralALM * stabValuePerALM / 1e18;
-
-        if (requiredCollateralUSD <= stablePortion) {
-            // Stable portion alone covers the debt — no volatile price can trigger liquidation
-            return 0;
+            volValuePerALM = TokenMath.normalize(holdA, pool.decimalsVolatile) * volPrice / (1e18 * supply / 1e18);
+            stabValuePerALM = TokenMath.normalize(holdB, pool.decimalsStable) * stabPrice / (1e18 * supply / 1e18);
         }
 
+        uint256 requiredCollateralUSD;
+        {
+            uint256 owedValueUSD = TokenMath.normalize(owedStable, _stableDecimals()) * stabPrice / 1e18;
+            requiredCollateralUSD = owedValueUSD * 10000 / uint256(config.liquidationThresholdBps());
+        }
+
+        uint256 stablePortion = collateralALM * stabValuePerALM / 1e18;
+        if (requiredCollateralUSD <= stablePortion) return 0;
+
         uint256 neededFromVolatile = requiredCollateralUSD - stablePortion;
-        // neededFromVolatile = collateralALM * volValuePerALM * triggerPrice / (volPrice * 1e18)
-        // triggerPrice = neededFromVolatile * volPrice * 1e18 / (collateralALM * volValuePerALM)
         uint256 volPortion = collateralALM * volValuePerALM / 1e18;
         if (volPortion == 0) return type(uint256).max;
 

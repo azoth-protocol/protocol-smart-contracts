@@ -85,66 +85,48 @@ contract AzothConfig is Initializable, UUPSUpgradeable, AccessControlUpgradeable
     function _authorizeUpgrade(address) internal override onlyRole(UPGRADER_ROLE) { }
 
     // ─── Pool Registration ─────────────────────────────────────────
-    function registerPool(
-        address uniPool,
-        address volatile,
-        address stable,
-        address engine,
-        address lending,
-        address engineViewer,
-        address lendingViewer,
-        address feedVolatile,
-        address feedStable,
-        int24 wideRangeTicks,
-        int24 baseRangeTicks,
-        int24 limitRangeTicks,
-        uint24 wideWeightBps
-    ) external override onlyRole(ADMIN_ROLE) returns (bytes32 poolId) {
-        poolId = keccak256(abi.encodePacked(uniPool));
+    function registerPool(RegisterPoolParams calldata params) external override onlyRole(ADMIN_ROLE) returns (bytes32 poolId) {
+        poolId = keccak256(abi.encodePacked(params.uniPool));
         if (_pools[poolId].uniPool != address(0)) revert PoolExists();
 
-        IUniswapV3Pool pool = IUniswapV3Pool(uniPool);
+        IUniswapV3Pool pool = IUniswapV3Pool(params.uniPool);
         address token0 = pool.token0();
         address token1 = pool.token1();
         int24 tickSpacing = pool.tickSpacing();
 
-        if (!((volatile == token0 && stable == token1) || (volatile == token1 && stable == token0))) revert TokenMismatch();
+        if (!((params.volatile == token0 && params.stable == token1) || (params.volatile == token1 && params.stable == token0))) revert TokenMismatch();
 
-        uint8 decVol = IERC20Metadata(volatile).decimals();
-        uint8 decStab = IERC20Metadata(stable).decimals();
+        if (params.wideRangeTicks % tickSpacing != 0) revert WideTickAlign();
+        if (params.baseRangeTicks % tickSpacing != 0) revert BaseTickAlign();
+        if (params.limitRangeTicks % tickSpacing != 0) revert LimitTickAlign();
+        if (params.wideRangeTicks <= params.baseRangeTicks) revert WideGtBase();
+        if (params.baseRangeTicks <= params.limitRangeTicks) revert BaseGtLimit();
+        if (params.wideWeightBps > 10000) revert WideWeightOOB();
 
-        if (wideRangeTicks % tickSpacing != 0) revert WideTickAlign();
-        if (baseRangeTicks % tickSpacing != 0) revert BaseTickAlign();
-        if (limitRangeTicks % tickSpacing != 0) revert LimitTickAlign();
-        if (wideRangeTicks <= baseRangeTicks) revert WideGtBase();
-        if (baseRangeTicks <= limitRangeTicks) revert BaseGtLimit();
-        if (wideWeightBps > 10000) revert WideWeightOOB();
-
-        _pools[poolId] = PoolEntry({
-            engine: engine,
-            lending: lending,
-            engineViewer: engineViewer,
-            lendingViewer: lendingViewer,
-            uniPool: uniPool,
-            volatile: volatile,
-            stable: stable,
-            feedVolatile: feedVolatile,
-            feedStable: feedStable,
-            decimalsVolatile: decVol,
-            decimalsStable: decStab,
-            tickSpacing: tickSpacing,
-            wideRangeTicks: wideRangeTicks,
-            baseRangeTicks: baseRangeTicks,
-            limitRangeTicks: limitRangeTicks,
-            wideWeightBps: wideWeightBps,
-            live: true
-        });
+        PoolEntry storage p = _pools[poolId];
+        p.engine = params.engine;
+        p.lending = params.lending;
+        p.engineViewer = params.engineViewer;
+        p.lendingViewer = params.lendingViewer;
+        p.uniPool = params.uniPool;
+        p.volatile = params.volatile;
+        p.stable = params.stable;
+        p.feedVolatile = params.feedVolatile;
+        p.feedStable = params.feedStable;
+        p.decimalsVolatile = IERC20Metadata(params.volatile).decimals();
+        p.decimalsStable = IERC20Metadata(params.stable).decimals();
+        p.tickSpacing = tickSpacing;
+        p.wideRangeTicks = params.wideRangeTicks;
+        p.baseRangeTicks = params.baseRangeTicks;
+        p.limitRangeTicks = params.limitRangeTicks;
+        p.wideWeightBps = params.wideWeightBps;
+        p.live = true;
 
         poolList.push(poolId);
-        engineToPool[engine] = poolId;
-        lendingToPool[lending] = poolId;
+        engineToPool[params.engine] = poolId;
+        lendingToPool[params.lending] = poolId;
 
-        emit PoolRegistered(poolId, uniPool, engine, lending, volatile, stable);
+        emit PoolRegistered(poolId, params.uniPool, params.engine, params.lending, params.volatile, params.stable);
     }
 
     // ─── Setters ───────────────────────────────────────────────────

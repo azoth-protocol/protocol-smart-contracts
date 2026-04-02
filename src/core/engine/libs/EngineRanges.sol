@@ -9,6 +9,17 @@ library EngineRanges {
     uint256 internal constant Q96 = 1 << 96;
     uint256 internal constant Q128 = 1 << 128;
 
+    struct RangeResult {
+        int24 wL;
+        int24 wU;
+        int24 bL;
+        int24 bU;
+        int24 bidL;
+        int24 bidU;
+        int24 askL;
+        int24 askU;
+    }
+
     // ──────────────────── Tick helpers ────────────────────
 
     function _alignDown(int24 tick, int24 spacing) internal pure returns (int24) {
@@ -30,22 +41,22 @@ library EngineRanges {
     function buildRanges(int24 currentTick, int24 tickSpacing, int24 wideRange, int24 baseRange, int24 limitRange, int24 maxTick)
         external
         pure
-        returns (int24 wL, int24 wU, int24 bL, int24 bU, int24 bidL, int24 bidU, int24 askL, int24 askU)
+        returns (RangeResult memory r)
     {
         int24 floor = _alignDown(currentTick, tickSpacing);
         int24 ceil = floor + tickSpacing;
 
-        wL = _clamp(floor - wideRange, maxTick);
-        wU = _clamp(ceil + wideRange, maxTick);
+        r.wL = _clamp(floor - wideRange, maxTick);
+        r.wU = _clamp(ceil + wideRange, maxTick);
 
-        bL = _clamp(floor - baseRange, maxTick);
-        bU = _clamp(ceil + baseRange, maxTick);
+        r.bL = _clamp(floor - baseRange, maxTick);
+        r.bU = _clamp(ceil + baseRange, maxTick);
 
-        bidL = _clamp(floor - limitRange, maxTick);
-        bidU = floor;
+        r.bidL = _clamp(floor - limitRange, maxTick);
+        r.bidU = floor;
 
-        askL = ceil;
-        askU = _clamp(ceil + limitRange, maxTick);
+        r.askL = ceil;
+        r.askU = _clamp(ceil + limitRange, maxTick);
     }
 
     // ──────────────────── Position token amounts ────────────────────

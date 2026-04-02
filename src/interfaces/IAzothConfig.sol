@@ -66,21 +66,23 @@ interface IAzothConfig {
     function setSwapRouter(address r, bool v) external;
 
     // Pool registration
-    function registerPool(
-        address uniPool,
-        address volatile,
-        address stable,
-        address engine,
-        address lending,
-        address engineViewer,
-        address lendingViewer,
-        address feedVolatile,
-        address feedStable,
-        int24 wideRangeTicks,
-        int24 baseRangeTicks,
-        int24 limitRangeTicks,
-        uint24 wideWeightBps
-    ) external returns (bytes32 poolId);
+    struct RegisterPoolParams {
+        address uniPool;
+        address volatile;
+        address stable;
+        address engine;
+        address lending;
+        address engineViewer;
+        address lendingViewer;
+        address feedVolatile;
+        address feedStable;
+        int24 wideRangeTicks;
+        int24 baseRangeTicks;
+        int24 limitRangeTicks;
+        uint24 wideWeightBps;
+    }
+
+    function registerPool(RegisterPoolParams calldata params) external returns (bytes32 poolId);
 
     // Read functions
     function getPool(bytes32 pid) external view returns (PoolEntry memory);

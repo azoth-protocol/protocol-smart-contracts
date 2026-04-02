@@ -107,12 +107,15 @@ library LendingCore {
                 if (msg.sender != s.config.hub()) revert SettleDebtFirst();
             } else {
                 // Ensure remaining collateral keeps CR above liquidation threshold
-                IAzothConfig.PoolEntry memory p = s.config.getPool(s.poolId);
-                uint256 almPrice = _computeALMPrice(s, p);
-                uint256 stablePrice = PriceFetcher.readUSD(p.feedStable);
-
-                uint256 hf =
-                    LendingAccounting.computeHealthFactor(remaining, almPrice, d.owedStable, stablePrice, s.stableDecimals, s.config.liquidationThresholdBps());
+                uint256 almPrice;
+                uint256 stablePrice;
+                {
+                    IAzothConfig.PoolEntry memory p = s.config.getPool(s.poolId);
+                    almPrice = _computeALMPrice(s, p);
+                    stablePrice = PriceFetcher.readUSD(p.feedStable);
+                }
+                uint24 liqThreshold = s.config.liquidationThresholdBps();
+                uint256 hf = LendingAccounting.computeHealthFactor(remaining, almPrice, d.owedStable, stablePrice, s.stableDecimals, liqThreshold);
                 if (hf < 1e18) revert Undercollateralized();
             }
         }
@@ -158,29 +161,32 @@ library LendingCore {
         uint256 owed = d.owedStable;
         if (owed == 0) revert NoDebt();
 
-        // Check health factor
-        IAzothConfig.PoolEntry memory p = s.config.getPool(s.poolId);
-        uint256 almPrice = _computeALMPrice(s, p);
-        uint256 stablePrice = PriceFetcher.readUSD(p.feedStable);
-        uint24 liqThreshold = s.config.liquidationThresholdBps();
+        uint8 stableDec = s.stableDecimals;
+        uint256 almPrice;
+        uint256 stablePrice;
+        {
+            IAzothConfig.PoolEntry memory p = s.config.getPool(s.poolId);
+            almPrice = _computeALMPrice(s, p);
+            stablePrice = PriceFetcher.readUSD(p.feedStable);
+        }
 
-        uint256 hf = LendingAccounting.computeHealthFactor(collateral, almPrice, owed, stablePrice, s.stableDecimals, liqThreshold);
-        if (hf >= 1e18) revert NotLiquidatable();
+        {
+            uint24 liqThreshold = s.config.liquidationThresholdBps();
+            uint256 hf = LendingAccounting.computeHealthFactor(collateral, almPrice, owed, stablePrice, stableDec, liqThreshold);
+            if (hf >= 1e18) revert NotLiquidatable();
+        }
 
-        // Cap repayAmount at maxLiquidationCloseBps % of debt
-        uint16 maxCloseBps = s.config.maxLiquidationCloseBps();
-        uint256 maxRepay = owed * uint256(maxCloseBps) / 10000;
-        if (repayAmount > maxRepay) repayAmount = maxRepay;
-        if (repayAmount > owed) repayAmount = owed;
+        {
+            uint256 maxRepay = owed * uint256(s.config.maxLiquidationCloseBps()) / 10000;
+            if (repayAmount > maxRepay) repayAmount = maxRepay;
+            if (repayAmount > owed) repayAmount = owed;
+        }
 
-        // Compute ALM to seize:
-        //   repayValueUSD = normalize(repayAmount, stableDec) * stablePrice / 1e18
-        //   seizeValueUSD = repayValueUSD * (10000 + bonus) / 10000
-        //   almToSeize = seizeValueUSD * 1e18 / almPrice
-        uint16 bonus = s.config.liquidationBonusBps();
-        uint256 repayUSD = TokenMath.normalize(repayAmount, s.stableDecimals) * stablePrice / 1e18;
-        uint256 seizeUSD = repayUSD * (10000 + uint256(bonus)) / 10000;
-        almTaken = seizeUSD * 1e18 / almPrice;
+        {
+            uint256 repayUSD = TokenMath.normalize(repayAmount, stableDec) * stablePrice / 1e18;
+            uint256 seizeUSD = repayUSD * (10000 + uint256(s.config.liquidationBonusBps())) / 10000;
+            almTaken = seizeUSD * 1e18 / almPrice;
+        }
 
         // Cap at user's total collateral
         if (almTaken > collateral) almTaken = collateral;

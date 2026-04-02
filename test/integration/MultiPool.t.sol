@@ -10,19 +10,21 @@ contract MultiPoolTest is AzothTestBase {
         vm.prank(deployer);
         vm.expectRevert(AzothConfig.PoolExists.selector);
         config.registerPool(
-            UNI_POOL,
-            WETH,
-            USDC,
-            address(0xdead),
-            address(0xbeef),
-            address(0),
-            address(0),
-            FEED_ETH_USD,
-            FEED_USDC_USD,
-            WIDE_RANGE_TICKS,
-            BASE_RANGE_TICKS,
-            LIMIT_RANGE_TICKS,
-            WIDE_WEIGHT_BPS
+            IAzothConfig.RegisterPoolParams({
+                uniPool: UNI_POOL,
+                volatile: WETH,
+                stable: USDC,
+                engine: address(0xdead),
+                lending: address(0xbeef),
+                engineViewer: address(0),
+                lendingViewer: address(0),
+                feedVolatile: FEED_ETH_USD,
+                feedStable: FEED_USDC_USD,
+                wideRangeTicks: WIDE_RANGE_TICKS,
+                baseRangeTicks: BASE_RANGE_TICKS,
+                limitRangeTicks: LIMIT_RANGE_TICKS,
+                wideWeightBps: WIDE_WEIGHT_BPS
+            })
         );
     }
 

@@ -3,11 +3,9 @@ src = "src"
 out = "out"
 libs = ["lib"]
 solc_version = "0.8.26"
-optimizer = false
+optimizer = true
 optimizer_runs = 1
 evm_version = "cancun"
-via_ir = true
-
 remappings = [
     "@openzeppelin/contracts/=lib/openzeppelin-contracts/contracts/",
     "@openzeppelin/contracts-upgradeable/=lib/openzeppelin-contracts-upgradeable/contracts/",

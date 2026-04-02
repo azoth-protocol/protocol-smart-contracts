@@ -13,7 +13,7 @@ contract EngineRangesHarness {
     function buildRanges(int24 currentTick, int24 tickSpacing, int24 wideRange, int24 baseRange, int24 limitRange, int24 maxTick)
         external
         pure
-        returns (int24 wL, int24 wU, int24 bL, int24 bU, int24 bidL, int24 bidU, int24 askL, int24 askU)
+        returns (EngineRanges.RangeResult memory)
     {
         return EngineRanges.buildRanges(currentTick, tickSpacing, wideRange, baseRange, limitRange, maxTick);
     }
@@ -133,123 +133,110 @@ contract EngineRangesTest is AzothTestBase {
 
     function test_buildRanges_correctWideBoundaries() public view {
         (, int24 currentTick,,,,,) = pool.slot0();
-        int24 maxTick = TickMath.MAX_TICK;
-
-        (int24 wL, int24 wU,,,,,,) = harness.buildRanges(currentTick, TICK_SPACING, WIDE_RANGE_TICKS, BASE_RANGE_TICKS, LIMIT_RANGE_TICKS, maxTick);
+        EngineRanges.RangeResult memory r =
+            harness.buildRanges(currentTick, TICK_SPACING, WIDE_RANGE_TICKS, BASE_RANGE_TICKS, LIMIT_RANGE_TICKS, TickMath.MAX_TICK);
 
         int24 floor = EngineRangesTestHelper.alignDown(currentTick, TICK_SPACING);
         int24 ceil = floor + TICK_SPACING;
 
-        assertEq(wL, floor - WIDE_RANGE_TICKS);
-        assertEq(wU, ceil + WIDE_RANGE_TICKS);
+        assertEq(r.wL, floor - WIDE_RANGE_TICKS);
+        assertEq(r.wU, ceil + WIDE_RANGE_TICKS);
     }
 
     function test_buildRanges_correctBaseBoundaries() public view {
         (, int24 currentTick,,,,,) = pool.slot0();
-        int24 maxTick = TickMath.MAX_TICK;
-
-        (,, int24 bL, int24 bU,,,,) = harness.buildRanges(currentTick, TICK_SPACING, WIDE_RANGE_TICKS, BASE_RANGE_TICKS, LIMIT_RANGE_TICKS, maxTick);
+        EngineRanges.RangeResult memory r =
+            harness.buildRanges(currentTick, TICK_SPACING, WIDE_RANGE_TICKS, BASE_RANGE_TICKS, LIMIT_RANGE_TICKS, TickMath.MAX_TICK);
 
         int24 floor = EngineRangesTestHelper.alignDown(currentTick, TICK_SPACING);
         int24 ceil = floor + TICK_SPACING;
 
-        assertEq(bL, floor - BASE_RANGE_TICKS);
-        assertEq(bU, ceil + BASE_RANGE_TICKS);
+        assertEq(r.bL, floor - BASE_RANGE_TICKS);
+        assertEq(r.bU, ceil + BASE_RANGE_TICKS);
     }
 
     function test_buildRanges_correctLimitBid() public view {
         (, int24 currentTick,,,,,) = pool.slot0();
-        int24 maxTick = TickMath.MAX_TICK;
-
-        (,,,, int24 bidL, int24 bidU,,) = harness.buildRanges(currentTick, TICK_SPACING, WIDE_RANGE_TICKS, BASE_RANGE_TICKS, LIMIT_RANGE_TICKS, maxTick);
+        EngineRanges.RangeResult memory r =
+            harness.buildRanges(currentTick, TICK_SPACING, WIDE_RANGE_TICKS, BASE_RANGE_TICKS, LIMIT_RANGE_TICKS, TickMath.MAX_TICK);
 
         int24 floor = EngineRangesTestHelper.alignDown(currentTick, TICK_SPACING);
 
         // bid: [floor - limitRange, floor]
-        assertEq(bidL, floor - LIMIT_RANGE_TICKS);
-        assertEq(bidU, floor);
+        assertEq(r.bidL, floor - LIMIT_RANGE_TICKS);
+        assertEq(r.bidU, floor);
     }
 
     function test_buildRanges_correctLimitAsk() public view {
         (, int24 currentTick,,,,,) = pool.slot0();
-        int24 maxTick = TickMath.MAX_TICK;
-
-        (,,,,,, int24 askL, int24 askU) = harness.buildRanges(currentTick, TICK_SPACING, WIDE_RANGE_TICKS, BASE_RANGE_TICKS, LIMIT_RANGE_TICKS, maxTick);
+        EngineRanges.RangeResult memory r =
+            harness.buildRanges(currentTick, TICK_SPACING, WIDE_RANGE_TICKS, BASE_RANGE_TICKS, LIMIT_RANGE_TICKS, TickMath.MAX_TICK);
 
         int24 floor = EngineRangesTestHelper.alignDown(currentTick, TICK_SPACING);
         int24 ceil = floor + TICK_SPACING;
 
         // ask: [ceil, ceil + limitRange]
-        assertEq(askL, ceil);
-        assertEq(askU, ceil + LIMIT_RANGE_TICKS);
+        assertEq(r.askL, ceil);
+        assertEq(r.askU, ceil + LIMIT_RANGE_TICKS);
     }
 
     function test_buildRanges_wideClampedAtMaxTick() public view {
         // Use a very small maxTick to force clamping
         int24 smallMax = 1000;
-
-        (int24 wL, int24 wU,,,,,,) = harness.buildRanges(0, TICK_SPACING, WIDE_RANGE_TICKS, BASE_RANGE_TICKS, LIMIT_RANGE_TICKS, smallMax);
+        EngineRanges.RangeResult memory r = harness.buildRanges(0, TICK_SPACING, WIDE_RANGE_TICKS, BASE_RANGE_TICKS, LIMIT_RANGE_TICKS, smallMax);
 
         // wide range of 5310 should be clamped to +/-1000
-        assertEq(wU, smallMax);
-        assertEq(wL, -smallMax);
+        assertEq(r.wU, smallMax);
+        assertEq(r.wL, -smallMax);
     }
 
     function test_buildRanges_wideClampedAtMinTick() public view {
         // Extreme negative tick: wide range extends beyond -maxTick
         int24 smallMax = 2000;
         int24 negativeTick = -1990;
-
-        (int24 wL,,,,,,,) = harness.buildRanges(negativeTick, TICK_SPACING, WIDE_RANGE_TICKS, BASE_RANGE_TICKS, LIMIT_RANGE_TICKS, smallMax);
+        EngineRanges.RangeResult memory r = harness.buildRanges(negativeTick, TICK_SPACING, WIDE_RANGE_TICKS, BASE_RANGE_TICKS, LIMIT_RANGE_TICKS, smallMax);
 
         // floor(-1990, 10) = -1990. floor - 5310 = -7300 > clamped to -2000
-        assertEq(wL, -smallMax);
+        assertEq(r.wL, -smallMax);
     }
 
     function test_buildRanges_atZeroTick() public view {
-        int24 maxTick = TickMath.MAX_TICK;
-
-        (int24 wL, int24 wU, int24 bL, int24 bU, int24 bidL, int24 bidU, int24 askL, int24 askU) =
-            harness.buildRanges(0, TICK_SPACING, WIDE_RANGE_TICKS, BASE_RANGE_TICKS, LIMIT_RANGE_TICKS, maxTick);
+        EngineRanges.RangeResult memory r = harness.buildRanges(0, TICK_SPACING, WIDE_RANGE_TICKS, BASE_RANGE_TICKS, LIMIT_RANGE_TICKS, TickMath.MAX_TICK);
 
         // floor = 0, ceil = 10
-        assertEq(wL, 0 - WIDE_RANGE_TICKS);
-        assertEq(wU, TICK_SPACING + WIDE_RANGE_TICKS);
-        assertEq(bL, 0 - BASE_RANGE_TICKS);
-        assertEq(bU, TICK_SPACING + BASE_RANGE_TICKS);
-        assertEq(bidL, 0 - LIMIT_RANGE_TICKS);
-        assertEq(bidU, int24(0));
-        assertEq(askL, TICK_SPACING);
-        assertEq(askU, TICK_SPACING + LIMIT_RANGE_TICKS);
+        assertEq(r.wL, 0 - WIDE_RANGE_TICKS);
+        assertEq(r.wU, TICK_SPACING + WIDE_RANGE_TICKS);
+        assertEq(r.bL, 0 - BASE_RANGE_TICKS);
+        assertEq(r.bU, TICK_SPACING + BASE_RANGE_TICKS);
+        assertEq(r.bidL, 0 - LIMIT_RANGE_TICKS);
+        assertEq(r.bidU, int24(0));
+        assertEq(r.askL, TICK_SPACING);
+        assertEq(r.askU, TICK_SPACING + LIMIT_RANGE_TICKS);
     }
 
     function test_buildRanges_allRangesTickAligned() public view {
         (, int24 currentTick,,,,,) = pool.slot0();
-        int24 maxTick = TickMath.MAX_TICK;
-
-        (int24 wL, int24 wU, int24 bL, int24 bU, int24 bidL, int24 bidU, int24 askL, int24 askU) =
-            harness.buildRanges(currentTick, TICK_SPACING, WIDE_RANGE_TICKS, BASE_RANGE_TICKS, LIMIT_RANGE_TICKS, maxTick);
+        EngineRanges.RangeResult memory r =
+            harness.buildRanges(currentTick, TICK_SPACING, WIDE_RANGE_TICKS, BASE_RANGE_TICKS, LIMIT_RANGE_TICKS, TickMath.MAX_TICK);
 
         // All boundaries should be divisible by tick spacing
-        assertEq(wL % TICK_SPACING, 0);
-        assertEq(wU % TICK_SPACING, 0);
-        assertEq(bL % TICK_SPACING, 0);
-        assertEq(bU % TICK_SPACING, 0);
-        assertEq(bidL % TICK_SPACING, 0);
-        assertEq(bidU % TICK_SPACING, 0);
-        assertEq(askL % TICK_SPACING, 0);
-        assertEq(askU % TICK_SPACING, 0);
+        assertEq(r.wL % TICK_SPACING, 0);
+        assertEq(r.wU % TICK_SPACING, 0);
+        assertEq(r.bL % TICK_SPACING, 0);
+        assertEq(r.bU % TICK_SPACING, 0);
+        assertEq(r.bidL % TICK_SPACING, 0);
+        assertEq(r.bidU % TICK_SPACING, 0);
+        assertEq(r.askL % TICK_SPACING, 0);
+        assertEq(r.askU % TICK_SPACING, 0);
     }
 
     function test_buildRanges_wideContainsBase() public view {
         (, int24 currentTick,,,,,) = pool.slot0();
-        int24 maxTick = TickMath.MAX_TICK;
+        EngineRanges.RangeResult memory r =
+            harness.buildRanges(currentTick, TICK_SPACING, WIDE_RANGE_TICKS, BASE_RANGE_TICKS, LIMIT_RANGE_TICKS, TickMath.MAX_TICK);
 
-        (int24 wL, int24 wU, int24 bL, int24 bU,,,,) =
-            harness.buildRanges(currentTick, TICK_SPACING, WIDE_RANGE_TICKS, BASE_RANGE_TICKS, LIMIT_RANGE_TICKS, maxTick);
-
-        assertTrue(wL <= bL);
-        assertTrue(wU >= bU);
+        assertTrue(r.wL <= r.bL);
+        assertTrue(r.wU >= r.bU);
     }
 
     // ═══════════════════════════════════════════════════════════════

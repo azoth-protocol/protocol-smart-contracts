@@ -202,14 +202,14 @@ library EngineRebalancer {
         uint128 burnLiq = uint128(FullMath.mulDiv(uint256(liquidity), burnAmount, supply));
         if (burnLiq == 0) return (0, 0, 0, 0);
 
-        (uint256 burned0, uint256 burned1) = s.uniPool.burn(lower, upper, burnLiq);
-        (uint256 collected0, uint256 collected1) = s.uniPool.collect(address(this), lower, upper, type(uint128).max, type(uint128).max);
+        (posA, posB) = s.uniPool.burn(lower, upper, burnLiq);
 
-        posA = burned0;
-        posB = burned1;
-        unchecked {
-            feesA = collected0 > burned0 ? collected0 - burned0 : 0;
-            feesB = collected1 > burned1 ? collected1 - burned1 : 0;
+        {
+            (uint256 collected0, uint256 collected1) = s.uniPool.collect(address(this), lower, upper, type(uint128).max, type(uint128).max);
+            unchecked {
+                feesA = collected0 > posA ? collected0 - posA : 0;
+                feesB = collected1 > posB ? collected1 - posB : 0;
+            }
         }
     }
 
@@ -258,21 +258,42 @@ library EngineRebalancer {
     }
 
     function _buildAndSetRanges(ALMState storage s, int24 tick) private {
-        IAzothConfig.PoolEntry memory p = s.config.getPool(s.poolId);
-        (int24 wL, int24 wU, int24 bL, int24 bU, int24 bidL, int24 bidU, int24 askL, int24 askU) =
-            EngineRanges.buildRanges(tick, p.tickSpacing, p.wideRangeTicks, p.baseRangeTicks, p.limitRangeTicks, s.maxUsableTick);
-
-        s.wLower = wL;
-        s.wUpper = wU;
-        s.bLower = bL;
-        s.bUpper = bU;
-        if (tick >= s.anchorTick) {
-            s.lLower = askL;
-            s.lUpper = askU;
-        } else {
-            s.lLower = bidL;
-            s.lUpper = bidU;
+        int24 maxTick = s.maxUsableTick;
+        int24 anchorTick = s.anchorTick;
+        int24 tickSpacing;
+        int24 wideRange;
+        int24 baseRange;
+        int24 limitRange;
+        {
+            IAzothConfig.PoolEntry memory p = s.config.getPool(s.poolId);
+            tickSpacing = p.tickSpacing;
+            wideRange = p.wideRangeTicks;
+            baseRange = p.baseRangeTicks;
+            limitRange = p.limitRangeTicks;
         }
+
+        _buildAndSetRangesInner(s, tick, anchorTick, tickSpacing, wideRange, baseRange, limitRange, maxTick);
+    }
+
+    function _buildAndSetRangesInner(
+        ALMState storage s,
+        int24 tick,
+        int24 anchorTick,
+        int24 tickSpacing,
+        int24 wideRange,
+        int24 baseRange,
+        int24 limitRange,
+        int24 maxTick
+    ) private {
+        EngineRanges.RangeResult memory r = EngineRanges.buildRanges(tick, tickSpacing, wideRange, baseRange, limitRange, maxTick);
+
+        s.wLower = r.wL;
+        s.wUpper = r.wU;
+        s.bLower = r.bL;
+        s.bUpper = r.bU;
+        bool above = tick >= anchorTick;
+        s.lLower = above ? r.askL : r.bidL;
+        s.lUpper = above ? r.askU : r.bidU;
         s.anchorTick = tick;
         s.lastRebalanceAt = uint48(block.timestamp);
     }
@@ -284,29 +305,34 @@ library EngineRebalancer {
         (uint256 availA, uint256 availB) = _idleBalances(s);
         if (availA == 0 && availB == 0) return;
 
-        IAzothConfig.PoolEntry memory p = s.config.getPool(s.poolId);
-        uint256 wideA = FullMath.mulDiv(availA, p.wideWeightBps, 10_000);
-        uint256 wideB = FullMath.mulDiv(availB, p.wideWeightBps, 10_000);
+        uint256 remA;
+        uint256 remB;
+        {
+            IAzothConfig.PoolEntry memory p = s.config.getPool(s.poolId);
+            uint256 wideA = FullMath.mulDiv(availA, p.wideWeightBps, 10_000);
+            uint256 wideB = FullMath.mulDiv(availB, p.wideWeightBps, 10_000);
 
-        uint256 usedWA;
-        uint256 usedWB;
-        if (s.wLower != s.wUpper) {
-            (usedWA, usedWB) = _mintRange(s, s.wLower, s.wUpper, wideA, wideB, sqrtPriceX96);
+            uint256 usedWA;
+            uint256 usedWB;
+            if (s.wLower != s.wUpper) {
+                (usedWA, usedWB) = _mintRange(s, s.wLower, s.wUpper, wideA, wideB, sqrtPriceX96);
+            }
+            remA = availA - usedWA;
+            remB = availB - usedWB;
         }
 
-        uint256 remA = availA - usedWA;
-        uint256 remB = availB - usedWB;
+        {
+            uint256 usedBA;
+            uint256 usedBB;
+            if (s.bLower != s.bUpper && (remA > 0 || remB > 0)) {
+                (usedBA, usedBB) = _mintRange(s, s.bLower, s.bUpper, remA, remB, sqrtPriceX96);
+            }
 
-        uint256 usedBA;
-        uint256 usedBB;
-        if (s.bLower != s.bUpper && (remA > 0 || remB > 0)) {
-            (usedBA, usedBB) = _mintRange(s, s.bLower, s.bUpper, remA, remB, sqrtPriceX96);
-        }
-
-        uint256 limA = remA - usedBA;
-        uint256 limB = remB - usedBB;
-        if (s.lLower != s.lUpper && (limA > 0 || limB > 0)) {
-            _mintRange(s, s.lLower, s.lUpper, limA, limB, sqrtPriceX96);
+            uint256 limA = remA - usedBA;
+            uint256 limB = remB - usedBB;
+            if (s.lLower != s.lUpper && (limA > 0 || limB > 0)) {
+                _mintRange(s, s.lLower, s.lUpper, limA, limB, sqrtPriceX96);
+            }
         }
     }
 

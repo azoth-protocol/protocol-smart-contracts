@@ -220,19 +220,21 @@ abstract contract AzothTestBase is Test {
 
         // Register pool with predicted addresses
         config.registerPool(
-            UNI_POOL,
-            WETH,
-            USDC,
-            predictedAlm,
-            predictedCdp,
-            address(0), // engineViewer placeholder
-            address(0), // lendingViewer placeholder
-            FEED_ETH_USD,
-            FEED_USDC_USD,
-            WIDE_RANGE_TICKS,
-            BASE_RANGE_TICKS,
-            LIMIT_RANGE_TICKS,
-            WIDE_WEIGHT_BPS
+            IAzothConfig.RegisterPoolParams({
+                uniPool: UNI_POOL,
+                volatile: WETH,
+                stable: USDC,
+                engine: predictedAlm,
+                lending: predictedCdp,
+                engineViewer: address(0),
+                lendingViewer: address(0),
+                feedVolatile: FEED_ETH_USD,
+                feedStable: FEED_USDC_USD,
+                wideRangeTicks: WIDE_RANGE_TICKS,
+                baseRangeTicks: BASE_RANGE_TICKS,
+                limitRangeTicks: LIMIT_RANGE_TICKS,
+                wideWeightBps: WIDE_WEIGHT_BPS
+            })
         );
 
         // Deploy ALM proxy with init data (pool is now registered)

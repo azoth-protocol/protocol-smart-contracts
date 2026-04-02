@@ -273,32 +273,7 @@ contract AzothALM is Initializable, ERC20Upgradeable, ReentrancyGuardUpgradeable
         if (balanceOf(msg.sender) < burnAmount) revert InsufficientBalance();
         if (recipient == address(0)) revert ZeroRecipient();
 
-        _syncToLib();
-        EngineRebalancer.ALMState storage s = _almState();
-
-        uint256 supply = totalSupply();
-
-        (uint256 idleA, uint256 idleB) = EngineRebalancer.idleBalances(s);
-        uint256 shareIdleA = FullMath.mulDiv(idleA, burnAmount, supply);
-        uint256 shareIdleB = FullMath.mulDiv(idleB, burnAmount, supply);
-
-        (uint256 posA, uint256 posB, uint256 feesA, uint256 feesB) = EngineRebalancer.withdrawProportional(s, burnAmount, supply);
-
-        EngineRebalancer.splitFees(s, feesA, feesB);
-        _syncFromLib();
-
-        uint16 cdpBps = config.cdpFeeShareBps();
-        uint16 protoBps = config.protocolFeeShareBps();
-        uint256 feeShareSum = uint256(cdpBps) + protoBps;
-        uint256 vaultFeeA;
-        uint256 vaultFeeB;
-        unchecked {
-            vaultFeeA = feesA - FullMath.mulDiv(feesA, feeShareSum, 10_000);
-            vaultFeeB = feesB - FullMath.mulDiv(feesB, feeShareSum, 10_000);
-        }
-
-        gotA = posA + shareIdleA + FullMath.mulDiv(vaultFeeA, burnAmount, supply);
-        gotB = posB + shareIdleB + FullMath.mulDiv(vaultFeeB, burnAmount, supply);
+        (gotA, gotB) = _computeRemoval(burnAmount);
 
         if (gotA < minA) revert SlippageA();
         if (gotB < minB) revert SlippageB();
@@ -309,6 +284,30 @@ contract AzothALM is Initializable, ERC20Upgradeable, ReentrancyGuardUpgradeable
         if (gotB > 0) tokenB.safeTransfer(recipient, gotB);
 
         emit LiquidityRemoved(msg.sender, recipient, burnAmount, gotA, gotB);
+    }
+
+    function _computeRemoval(uint256 burnAmount) private returns (uint256 gotA, uint256 gotB) {
+        _syncToLib();
+        EngineRebalancer.ALMState storage s = _almState();
+        uint256 supply = totalSupply();
+
+        {
+            (uint256 idleA, uint256 idleB) = EngineRebalancer.idleBalances(s);
+            gotA = FullMath.mulDiv(idleA, burnAmount, supply);
+            gotB = FullMath.mulDiv(idleB, burnAmount, supply);
+        }
+
+        {
+            (uint256 posA, uint256 posB, uint256 feesA, uint256 feesB) = EngineRebalancer.withdrawProportional(s, burnAmount, supply);
+            EngineRebalancer.splitFees(s, feesA, feesB);
+            _syncFromLib();
+
+            uint256 feeShareSum = uint256(config.cdpFeeShareBps()) + config.protocolFeeShareBps();
+            unchecked {
+                gotA += posA + FullMath.mulDiv(feesA - FullMath.mulDiv(feesA, feeShareSum, 10_000), burnAmount, supply);
+                gotB += posB + FullMath.mulDiv(feesB - FullMath.mulDiv(feesB, feeShareSum, 10_000), burnAmount, supply);
+            }
+        }
     }
 
     // ─── Rebalance ──────────────────────────────────────────────
