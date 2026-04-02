@@ -63,7 +63,7 @@ contract AzothCDP is Initializable, ERC4626Upgradeable, ReentrancyGuardUpgradeab
         engine = IAzothALM(p.engine);
     }
 
-    function _authorizeUpgrade(address) internal override {
+    function _authorizeUpgrade(address) internal view override {
         if (msg.sender != config.treasury()) revert NotAdmin();
     }
 
@@ -124,7 +124,7 @@ contract AzothCDP is Initializable, ERC4626Upgradeable, ReentrancyGuardUpgradeab
 
     bytes32 private constant CDP_STATE_SLOT = keccak256("azoth.cdp.state");
 
-    function _cdpState() private view returns (LendingCore.CDPState storage cs) {
+    function _cdpState() private pure returns (LendingCore.CDPState storage cs) {
         bytes32 slot = CDP_STATE_SLOT;
         assembly {
             cs.slot := slot

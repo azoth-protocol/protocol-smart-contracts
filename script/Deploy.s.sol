@@ -64,9 +64,11 @@ contract Deploy is Script {
 
         {
             // 3. Pre-compute ALM & CDP proxy addresses
+            // nonce+0: registerPool tx, nonce+1: ALM impl, nonce+2: ALM proxy,
+            // nonce+3: CDP impl, nonce+4: CDP proxy
             uint64 nonce = vm.getNonce(deployer);
-            address predictedAlm = vm.computeCreateAddress(deployer, nonce);
-            address predictedCdp = vm.computeCreateAddress(deployer, nonce + 1);
+            address predictedAlm = vm.computeCreateAddress(deployer, nonce + 2);
+            address predictedCdp = vm.computeCreateAddress(deployer, nonce + 4);
 
             // 4. Register pool
             config.registerPool(
@@ -140,3 +142,6 @@ contract Deploy is Script {
         console.log("Pool ID:", vm.toString(poolId));
     }
 }
+
+// source .env && forge script script/Deploy.s.sol:Deploy --rpc-url $ARB_RPC_URL --private-key $PRIVATE_KEY --broadcast --slow --verify --etherscan-api-key $ARBISCAN_API_KEY -vv
+// source .env && forge script script/Deploy.s.sol:Deploy --rpc-url $ARB_RPC_URL --private-key $PRIVATE_KEY -vv

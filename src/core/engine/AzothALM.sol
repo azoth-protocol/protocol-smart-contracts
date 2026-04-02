@@ -78,7 +78,7 @@ contract AzothALM is Initializable, ERC20Upgradeable, ReentrancyGuardUpgradeable
     // ─── Library State ──────────────────────────────────────────
     bytes32 private constant ALM_STATE_SLOT = keccak256("azoth.alm.state");
 
-    function _almState() private view returns (EngineRebalancer.ALMState storage s) {
+    function _almState() private pure returns (EngineRebalancer.ALMState storage s) {
         bytes32 slot = ALM_STATE_SLOT;
         assembly {
             s.slot := slot

@@ -213,7 +213,7 @@ abstract contract AzothTestBase is Test {
         // Actually simplest: use forge's vm to deploy at predicted addresses
         // Let's compute the create addresses and register first.
 
-        // Compute next 2 CREATE addresses from deployer
+        // Impls already deployed above, so next creates are just proxies
         uint64 nonce = vm.getNonce(deployer);
         address predictedAlm = vm.computeCreateAddress(deployer, nonce);
         address predictedCdp = vm.computeCreateAddress(deployer, nonce + 1);

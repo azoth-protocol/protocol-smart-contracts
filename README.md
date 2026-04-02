@@ -921,8 +921,8 @@ Key settings in `foundry.toml`:
 [profile.default]
 solc_version = "0.8.26"
 evm_version = "cancun"
-via_ir = true
-optimizer = false
+optimizer = true
+optimizer_runs = 1
 
 [profile.default.fuzz]
 runs = 256
@@ -931,6 +931,33 @@ runs = 256
 runs = 20
 depth = 10
 ```
+
+### 14.6 Deploy
+
+```bash
+# Dry run (simulate)
+source .env && forge script script/Deploy.s.sol:Deploy --rpc-url $ARB_RPC_URL --private-key $PRIVATE_KEY -vv
+
+# Deploy + verify on Arbiscan
+source .env && forge script script/Deploy.s.sol:Deploy --rpc-url $ARB_RPC_URL --private-key $PRIVATE_KEY --broadcast --slow --verify --etherscan-api-key $ARBISCAN_API_KEY -vv
+```
+
+Required `.env` variables: `ARB_RPC_URL`, `PRIVATE_KEY`, `ARBISCAN_API_KEY`
+
+### 14.7 Deployed Addresses (Arbitrum One)
+
+| Contract | Address |
+|---|---|
+| **AzothConfig** | `0x3a4Dd7810680a860aa252615DC52090196e6a7ca` |
+| **AzothHub** | `0x6A51e4cD5AcCd9cb5447d3566761439FEbAAcFF9` |
+| **AzothALM** | `0xF48BE73DEdEE72Ff2A4E68e2892c9F3585464Bb0` |
+| **AzothCDP** | `0xD2C53939a4D034444949Dbb8d45273ccbD2D6f75` |
+| **EngineViewer** | `0xB37f366764A3375A10E860A6881A439BdBc3adFA` |
+| **LendingViewer** | `0x55c4b47613D21fBaE79B26c46d3A6E83b54f2d34` |
+| **HubViewer** | `0x001C8108A52BCe938ba0C95B45984cCeDb788453` |
+| **AzothLens** | `0x09816a9c575DD5f5BC3c42D876033D48C78901FF` |
+
+Pool ID: `0x0fb43d76664dfa5e793ee6a5f199ed86a6d883b62e2a8348858a7aceccfef83f`
 
 ---
 

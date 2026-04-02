@@ -109,12 +109,12 @@ contract LendingViewer is ILendingViewer {
         return lending.earnedFeesStable();
     }
 
-    function unharvestableFees() external view override returns (uint256 valueA, uint256 valueB, uint256 valueUSD) {
+    function unharvestableFees() external pure override returns (uint256 valueA, uint256 valueB, uint256 valueUSD) {
         // Not implemented — would require reading pending ALM fees
         return (0, 0, 0);
     }
 
-    function activeDebtCount() external view override returns (uint256) {
+    function activeDebtCount() external pure override returns (uint256) {
         // Not trackable from viewer without enumeration support in CDP
         return 0;
     }

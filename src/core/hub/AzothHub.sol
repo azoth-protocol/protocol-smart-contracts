@@ -41,7 +41,7 @@ contract AzothHub is Initializable, UUPSUpgradeable, ReentrancyGuardUpgradeable,
 
     // ─── Internal: HubState accessor ────────────────────────────────
 
-    function _hubState() private view returns (HubActions.HubState storage hs) {
+    function _hubState() private pure returns (HubActions.HubState storage hs) {
         // The HubState struct contains only `config` at the first storage slot
         // of this contract (slot 0 after proxy storage). We point the library
         // struct at the same slot where `config` lives.
