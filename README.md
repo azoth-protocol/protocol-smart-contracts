@@ -284,12 +284,12 @@ Oracle is independent of pool price. Pool manipulation does not affect CR calcul
 
 | Contract | Proxy | Implementation |
 |----------|-------|----------------|
-| Pythia | `0xA5523BA015476c7A25c48F7F54b6B8fE19D22169` | `0x736D236d01C912999124E496B68c0212db24E556` |
-| Transmuter | `0xF923Fb21ecF2073fC47bb057E62Ef4506C0c6D5F` | `0x2F92b92F8BCF62420F606158599DE495fffBEF30` |
-| Arcanum | `0x50f58D166436747445aAA22A66945a471199BA87` | `0xd85c1B49C0a7316D395bBd59C2d4caBC8e4B35B0` |
-| Athanor | `0xF24927d3A77a843E3aA322466d768F03a169C7eA` | `0xdeea71Bbb9652546Cb419826167b7f6fb9764a67` |
-| Quintessence | `0x89d67f05BF8d993d7Cbc991539709B09524eA0F9` | `0x7a5Bd8C6B95736cF49Ea0eB9c2C0c2315534f449` |
-| AzothLens (immutable) | — | `0x3408Ebf458D87F5f5d554A8520c78Aa9Bd1D9A44` |
+| Pythia | `0x55Ace7A94A355b61c5CCD5277aC2a30cf8717A73` | `0xdbd927d28f1c02543450C8531b050a0827Cf81bf` |
+| Transmuter | `0x3Eb581dF03ae9D619c2973fd7Cb8b0741e17E461` | `0x462a3BE535F10AE123aa793c5108cc7960137D16` |
+| Arcanum | `0x5c13CDECa3bfb976e6690940331c344A64915C92` | `0x7b2b90dfeED6e63F6a1Ffad3540596169FEAB94E` |
+| Athanor | `0xcACbd31Bd40dA33d0f2a9cF17F75056a5AE4228C` | `0x1b393374a19953a30cC5ed72b9c5663bDa94cE2b` |
+| Quintessence | `0x948d3227Dd00DDb8581A0823Ad43C3A2e03A244f` | `0x56fCa7dF912dCD007D7014FA8Dd1946EA79b0C73` |
+| AzothLens (immutable) | — | `0xcecd9Be82880adF02Cd9bCB1C3a9b55b5cAa7F75` |
 
 ### External Dependencies
 
@@ -902,7 +902,7 @@ forge script script/Deploy.s.sol --rpc-url $ARB_RPC_URL --private-key $OWNER_PKE
 [profile.default]
 solc_version = "0.8.26"
 optimizer = true
-optimizer_runs = 200          # Balance between size and execution cost
+optimizer_runs = 1            # Minimize bytecode size
 evm_version = "cancun"        # Latest EVM opcodes
 via_ir = true                 # IR compilation reduces bytecode ~15%
 ```
