@@ -24,19 +24,20 @@ contract Deploy is Script {
     address constant FEED_ETH = 0xe4dF63Bf89fD868A899F2422B030709FD79Be921;
     address constant FEED_USDC = 0xe4c892BE702F8e0771122CCaAA0E50BF9639e2Fd;
     address constant SWAP_ROUTER = 0x68b3465833fb72A70ecDF485E0e4C7bD8665Fc45;
+    address constant OWNER = 0x87417D0e2EEE919985C0E94903804a5f11Ab81eA;
 
     // ─── Range config (tickSpacing = 10 for 0.05% pool) ──────────
     int24 constant WIDE_RANGE = 5310;
     int24 constant BASE_RANGE = 2630;
     int24 constant LIMIT_RANGE = 490;
-    uint24 constant WIDE_WEIGHT = 3000; // 30%
+    uint24 constant WIDE_WEIGHT = 1000; // 10% to wide, 90% to base, rest to limit
 
-    // ─── Seed amounts ────────────────────────────────────────────
-    uint256 constant SEED_USDC = 15e6; // 30 USDC
-    uint256 constant SEED_WETH = 0.005 ether; // 0.005 WETH
+    // ─── Seed amounts (small — deployer key is throwaway) ────────
+    uint256 constant SEED_USDC = 2e6; // 10 USDC
+    uint256 constant SEED_WETH = 0.0002 ether; // 0.001 WETH
 
     function run() external {
-        uint256 pk = vm.envUint("PRIVATE_KEY");
+        uint256 pk = uint256(vm.envBytes32("PRIVATE_KEY"));
         address deployer = vm.addr(pk);
 
         console.log("Deployer:", deployer);
@@ -136,26 +137,48 @@ contract Deploy is Script {
             config.setPoolViewers(poolId, address(engineViewer), address(lendingViewer));
         }
 
-        // 9. Configure registry
+        // 9. Configure registry — OWNER is the permanent admin/treasury/keeper
         config.setHub(address(hub));
-        config.setTreasury(deployer);
-        config.setKeeper(deployer, true);
+        config.setTreasury(OWNER);
+        config.setKeeper(OWNER, true);
         config.setSwapRouter(SWAP_ROUTER, true);
 
-        // 10. Seed CDP with 30 USDC
+        // 10. Seed CDP with USDC (shares go to OWNER)
         IERC20(USDC).approve(address(cdp), SEED_USDC);
-        cdp.deposit(SEED_USDC, deployer);
-        console.log("Seeded CDP with 30 USDC");
+        cdp.deposit(SEED_USDC, OWNER);
+        console.log("Seeded CDP to OWNER");
 
-        // 11. Deposit 0.005 WETH via Hub
+        // 11. Seed vault position (must be called by deployer, position under deployer)
         IERC20(WETH).approve(address(hub), SEED_WETH);
         hub.open(poolId, SEED_WETH, 0);
-        console.log("Deposited 0.005 WETH via Hub");
+        console.log("Deposited WETH via Hub (deployer seeds initial position)");
+
+        // 12. Transfer admin roles from deployer to OWNER
+        if (deployer != OWNER) {
+            bytes32 adminRole = config.ADMIN_ROLE();
+            bytes32 defaultAdmin = config.DEFAULT_ADMIN_ROLE();
+
+            // Grant OWNER roles on Config
+            config.grantRole(adminRole, OWNER);
+            config.grantRole(defaultAdmin, OWNER);
+            // Grant OWNER roles on Hub
+            hub.grantRole(hub.ADMIN_ROLE(), OWNER);
+            hub.grantRole(hub.DEFAULT_ADMIN_ROLE(), OWNER);
+
+            // Revoke deployer roles
+            config.revokeRole(adminRole, deployer);
+            hub.revokeRole(hub.ADMIN_ROLE(), deployer);
+            config.renounceRole(defaultAdmin, deployer);
+            hub.renounceRole(hub.DEFAULT_ADMIN_ROLE(), deployer);
+
+            console.log("Admin roles transferred to OWNER");
+        }
 
         vm.stopBroadcast();
 
         console.log("");
         console.log("=== Deployment Complete ===");
+        console.log("OWNER:", OWNER);
         console.log("Pool ID:", vm.toString(poolId));
     }
 }

@@ -49,7 +49,7 @@ abstract contract AzothTestBase is Test {
     int24 constant WIDE_RANGE_TICKS = 5310;
     int24 constant BASE_RANGE_TICKS = 2630;
     int24 constant LIMIT_RANGE_TICKS = 490;
-    uint24 constant WIDE_WEIGHT_BPS = 3000;
+    uint24 constant WIDE_WEIGHT_BPS = 1000; // 10% wide, 90% base, rest limit
 
     // ─── Funding amounts ─────────────────────────────────────────────
     uint256 constant ACTOR_WETH = 100 ether;

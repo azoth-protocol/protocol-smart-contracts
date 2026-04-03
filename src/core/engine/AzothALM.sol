@@ -151,9 +151,10 @@ contract AzothALM is Initializable, ERC20Upgradeable, ReentrancyGuardUpgradeable
         int24 ts = p.tickSpacing;
         maxUsableTick = (int24(887272) / ts) * ts;
 
-        // Seed lock scales with the larger decimals token (e.g. 1e15 for 18-dec, 1e3 for 6-dec)
+        // Seed lock = 10^(maxDec - 6): 1e12 for 18-dec tokens, 1 for 6-dec tokens
+        // Small enough to not impact normal deposits, large enough to prevent inflation attacks
         uint8 maxDec = p.decimalsVolatile > p.decimalsStable ? p.decimalsVolatile : p.decimalsStable;
-        seedLock = maxDec > 3 ? 10 ** (maxDec - 3) : 1;
+        seedLock = maxDec > 6 ? 10 ** (maxDec - 6) : 1;
     }
 
     function _authorizeUpgrade(address) internal view override {

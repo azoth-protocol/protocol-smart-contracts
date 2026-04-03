@@ -89,6 +89,46 @@ contract AzothLens is IAzothLens {
             card.vaultTotalDebtStable = vault.totalDebtStable();
             card.vaultHealthFactor = vault.healthFactor();
         }
+
+        // APY estimation from pending fees
+        (card.estimatedLpApyBps, card.estimatedSupplyApyBps) =
+            _estimateApys(ev, p.feedVolatile, p.feedStable, p.decimalsVolatile, p.decimalsStable, card.engineTVL_USD, card.cdpTotalSupplied);
+    }
+
+    function _pendingFeesUSD(IEngineViewer ev, address feedVol, address feedStab, uint8 decVol, uint8 decStab) internal view returns (uint256 result) {
+        uint256 fA;
+        uint256 fB;
+        {
+            (uint128 pA, uint128 pB) = ev.grossPendingFees();
+            (uint128 cA, uint128 cB) = ev.cdpOwedFees();
+            (uint128 tA, uint128 tB) = ev.treasuryOwedFees();
+            fA = uint256(pA) + uint256(cA) + uint256(tA);
+            fB = uint256(pB) + uint256(cB) + uint256(tB);
+        }
+        result = TokenMath.toUSD(fA, PriceFetcher.readUSD(feedVol), decVol) + TokenMath.toUSD(fB, PriceFetcher.readUSD(feedStab), decStab);
+    }
+
+    function _estimateApys(IEngineViewer ev, address feedVol, address feedStab, uint8 decVol, uint8 decStab, uint256 tvlUSD, uint256 cdpSupplied)
+        internal
+        view
+        returns (uint256 lpApy, uint256 supplyApy)
+    {
+        uint256 feesUSD = _pendingFeesUSD(ev, feedVol, feedStab, decVol, decStab);
+        if (tvlUSD == 0 || feesUSD == 0) return (0, 0);
+
+        uint48 lr = ev.lastRebalanceTimestamp();
+        uint256 elapsed = lr > 0 ? block.timestamp - uint256(lr) : 1 hours;
+        if (elapsed == 0) elapsed = 1;
+
+        uint256 annual = feesUSD * 365 days / elapsed;
+        uint256 cdpBps = uint256(config.cdpFeeShareBps());
+        lpApy = annual * (10000 - cdpBps - uint256(config.protocolFeeShareBps())) / tvlUSD;
+
+        if (cdpSupplied > 0) {
+            uint256 sp = PriceFetcher.readUSD(feedStab);
+            uint256 cdpUSD = TokenMath.toUSD(cdpSupplied, sp, decStab);
+            if (cdpUSD > 0) supplyApy = annual * cdpBps / cdpUSD;
+        }
     }
 
     function allPoolCards() external view override returns (PoolCard[] memory) {

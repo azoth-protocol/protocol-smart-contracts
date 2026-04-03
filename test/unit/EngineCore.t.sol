@@ -7,7 +7,9 @@ import { AzothALM } from "../../src/core/engine/AzothALM.sol";
 contract EngineCoreTest is AzothTestBase {
     address constant DEAD = 0x000000000000000000000000000000000000dEaD;
 
-    function SEED_LOCK() internal view returns (uint256) { return alm.seedLock(); }
+    function SEED_LOCK() internal view returns (uint256) {
+        return alm.seedLock();
+    }
 
     // ═══════════════════════════════════════════════════════════════
     //  SETUP: carol supplies USDC to CDP so hub.open can borrow

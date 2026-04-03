@@ -301,9 +301,9 @@ contract RebalanceScenariosTest is AzothTestBase {
 
         // Generate trading volume: multiple swaps back and forth
         // Each swap earns fees for the LP position
-        _pumpPrice(500_000e6);    // buy WETH with 500k USDC
-        _crashPrice(0.3 ether);   // sell 0.3 WETH
-        _pumpPrice(300_000e6);    // buy again
+        _pumpPrice(500_000e6); // buy WETH with 500k USDC
+        _crashPrice(0.3 ether); // sell 0.3 WETH
+        _pumpPrice(300_000e6); // buy again
 
         // Share price should increase because fees accrued (included via totalHoldingsWithFees)
         uint256 spAfter = _sharePriceUsd();

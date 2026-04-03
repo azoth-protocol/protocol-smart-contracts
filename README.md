@@ -164,7 +164,7 @@ All core logic lives in **external library functions** called via `DELEGATECALL`
 | **LendingCore** | `openDebt`, `settleDebt`, `lockCollateral`, `unlockCollateral`, `boostCollateral`, `seize` | AzothCDP |
 | **LendingAccounting** | `computeTotalAssets`, `computeHealthFactor` | AzothCDP, LendingViewer |
 | **HubActions** | `open`, `close`, `reduce`, `topUp`, `payDown`, `liquidate` | AzothHub (delegates to Vault) |
-| **AzothVault** | `depositFor`, `withdrawFor`, `_tryPassiveRebalance`, share pricing | AzothHub via HubActions |
+| **AzothVault** | `depositFor`, `withdrawFor`, `reduceFor`, `topUpFor`, `payDownFor`, `liquidateFor`, share pricing | AzothHub via HubActions |
 
 ### Dependency Graph
 
@@ -208,8 +208,7 @@ User calls: hub.open(poolId, 1e18 WETH, minShares)
  1. Hub pulls 1 WETH from user
  2. Hub -> Vault.depositFor(user, 1e18 WETH)
       a. TWAP check: verify spot vs 1-min TWAP divergence <= maxTwapDeviationTicks
-      b. _tryPassiveRebalance(): rebalance ALM if tick moved enough
-      c. Compute borrow amount using pool sqrtPriceX96 (not oracle):
+      b. Compute borrow amount using pool sqrtPriceX96 (not oracle):
            borrowStable = derived from pool price
       d. Vault -> CDP.openDebt(vault, borrowStable)
            - CDP checks utilization cap (< 90%)
@@ -543,11 +542,9 @@ The rebalance function is called by keepers. Three preconditions must be met:
    This prevents rebalancing during price manipulation attacks.
 ```
 
-### 7.2 Vault-Triggered Passive Rebalance
+### 7.2 Keeper Passive Rebalance Flow
 
-The Vault triggers a passive rebalance before each deposit via `_tryPassiveRebalance()`. This ensures liquidity ranges are centered on the current tick before new capital is deployed, avoiding stale range placement.
-
-### 7.3 Keeper Passive Rebalance Flow
+Rebalancing is handled exclusively by keeper bots. The keeper monitors price movement and triggers rebalance when conditions are met. Deposits and withdrawals always have a TWAP guard to prevent manipulation, but do not trigger rebalancing themselves.
 
 ```
 Keeper calls: alm.executeRebalance()
@@ -717,7 +714,7 @@ Using OpenZeppelin `AccessControlUpgradeable`:
 | `DEFAULT_ADMIN` | Timelock (48h) | Grant/revoke roles |
 | `ADMIN_ROLE` | Timelock (24h) | Config setters, pool registration, upgrade |
 | `UPGRADER_ROLE` | Timelock (48h) | UUPS upgradeTo |
-| `GUARDIAN_ROLE` | 2-of-5 multisig | pause, emergencyExitPool |
+| `GUARDIAN_ROLE` | Treasury (deployer) | pause, emergencyExitPool |
 | `KEEPER_ROLE` | Keeper bots | rebalance, harvestFees |
 | `HUB_ROLE` | AzothHub proxy | open, close, deposit/withdraw via Vault |
 | `VAULT_ROLE` | AzothVault proxy | openDebt, settleDebt, lockCollateral, unlockCollateral on CDP |
@@ -735,11 +732,11 @@ Using OpenZeppelin `AccessControlUpgradeable`:
 | `alm.executeSwapRebalance` | Keeper only |
 | `alm.drainCdpFees` | CDP contract only |
 | `alm.drainTreasuryFees` | Admin only |
-| `alm.emergencyExitPool` | Guardian only |
+| `alm.emergencyExitPool` | Treasury only |
 | `cdp.openDebt/settleDebt/lockCollateral/unlockCollateral` | Hub or Vault (`onlyHubOrVault`) |
 | `cdp.harvestFees` | Keeper only |
 | `config.*` (all setters) | Admin only |
-| `*.pause` | Guardian |
+| `*.pause` | Treasury only |
 | `*.unpause` | Admin |
 
 ---

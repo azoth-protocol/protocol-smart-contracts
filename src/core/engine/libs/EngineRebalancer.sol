@@ -305,33 +305,28 @@ library EngineRebalancer {
         (uint256 availA, uint256 availB) = _idleBalances(s);
         if (availA == 0 && availB == 0) return;
 
-        uint256 remA;
-        uint256 remB;
+        // Deploy order: Base (90%) → Wide (remaining) → Limit (leftover)
+        // Base gets (10000 - wideWeightBps), wide gets wideWeightBps
+        uint256 remA = availA;
+        uint256 remB = availB;
         {
-            IAzothConfig.PoolEntry memory p = s.config.getPool(s.poolId);
-            uint256 wideA = FullMath.mulDiv(availA, p.wideWeightBps, 10_000);
-            uint256 wideB = FullMath.mulDiv(availB, p.wideWeightBps, 10_000);
-
-            uint256 usedWA;
-            uint256 usedWB;
-            if (s.wLower != s.wUpper) {
-                (usedWA, usedWB) = _mintRange(s, s.wLower, s.wUpper, wideA, wideB, sqrtPriceX96);
+            uint256 bw = 10_000 - s.config.getPool(s.poolId).wideWeightBps;
+            uint256 bA = FullMath.mulDiv(availA, bw, 10_000);
+            uint256 bB = FullMath.mulDiv(availB, bw, 10_000);
+            if (s.bLower != s.bUpper) {
+                (uint256 uA, uint256 uB) = _mintRange(s, s.bLower, s.bUpper, bA, bB, sqrtPriceX96);
+                remA -= uA;
+                remB -= uB;
             }
-            remA = availA - usedWA;
-            remB = availB - usedWB;
         }
-
         {
-            uint256 usedBA;
-            uint256 usedBB;
-            if (s.bLower != s.bUpper && (remA > 0 || remB > 0)) {
-                (usedBA, usedBB) = _mintRange(s, s.bLower, s.bUpper, remA, remB, sqrtPriceX96);
+            uint256 uA;
+            uint256 uB;
+            if (s.wLower != s.wUpper && (remA > 0 || remB > 0)) {
+                (uA, uB) = _mintRange(s, s.wLower, s.wUpper, remA, remB, sqrtPriceX96);
             }
-
-            uint256 limA = remA - usedBA;
-            uint256 limB = remB - usedBB;
-            if (s.lLower != s.lUpper && (limA > 0 || limB > 0)) {
-                _mintRange(s, s.lLower, s.lUpper, limA, limB, sqrtPriceX96);
+            if (s.lLower != s.lUpper && (remA - uA > 0 || remB - uB > 0)) {
+                _mintRange(s, s.lLower, s.lUpper, remA - uA, remB - uB, sqrtPriceX96);
             }
         }
     }

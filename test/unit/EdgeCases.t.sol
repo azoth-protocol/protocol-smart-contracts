@@ -35,7 +35,7 @@ contract EdgeCasesTest is AzothTestBase {
         // Seed lock (1e15 shares) remains at 0xdEaD
         address dead = 0x000000000000000000000000000000000000dEaD;
         uint256 deadBal = IERC20(address(alm)).balanceOf(dead);
-        assertEq(deadBal, 1e15, "dead should hold seed lock");
+        assertEq(deadBal, alm.seedLock(), "dead should hold seed lock");
 
         // Vault retains ALM collateral proportional to its dead (seed lock) vault shares
         uint256 vaultAlm = IERC20(address(alm)).balanceOf(address(cdp));
@@ -77,7 +77,7 @@ contract EdgeCasesTest is AzothTestBase {
         // Verify seed lock to dead address exists
         address dead = 0x000000000000000000000000000000000000dEaD;
         uint256 deadBal = IERC20(address(alm)).balanceOf(dead);
-        assertEq(deadBal, 1e15, "seed lock should be 1e15");
+        assertEq(deadBal, alm.seedLock(), "seed lock should be 1e15");
     }
 
     // ─── CDP utilization at 100% ───────────────────────────────────

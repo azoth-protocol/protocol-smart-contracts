@@ -41,8 +41,7 @@ Alice → Hub.open(poolId, 1 WETH, 0)
 | 1 | **Hub** | Pulls 1 WETH from Alice's wallet |
 | 2 | **Hub** | Transfers 1 WETH to Vault |
 | 3 | **Vault** | TWAP sanity check — revert if spot vs 1-min TWAP diverges > 1% |
-| 4 | **Vault** | Passive rebalance ALM so wide+base ranges are balanced around current tick |
-| 5 | **Vault** | Reads pool price (sqrtPriceX96) to compute exact USDC borrow |
+| 4 | **Vault** | Reads pool price (sqrtPriceX96) to compute exact USDC borrow |
 | 6 | **Vault** → **CDP** | `openDebt(vault, ~2048 USDC)` — CDP sends USDC to Vault |
 | 7 | **Vault** → **ALM** | Adds tokens directly into wide + base ranges (50/50 split) |
 | 8 | **Vault** → **ALM** | Any remainder goes into single-sided limit order |
@@ -196,6 +195,6 @@ spotTick vs twapTick(60 seconds) → if |delta| > 1% → revert TwapDeviation()
 
 1. **Vault is the single CDP borrower** — all users share one health factor
 2. **Pool-price-based borrow** — uses Uniswap sqrtPrice, not oracle, for exact USDC borrow
-3. **Pre-deposit rebalance** — passive rebalance ensures balanced LP ranges before deposit
-4. **TWAP guard** — prevents flashloan manipulation on deposit/withdraw
+3. **TWAP guard** — prevents flashloan manipulation on deposit/withdraw
+4. **Keeper-managed rebalancing** — keeper bots rebalance ranges externally; deposits/withdrawals do not trigger rebalancing
 5. **Shared risk** — liquidation affects all shareholders proportionally through share price
