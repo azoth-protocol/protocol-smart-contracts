@@ -75,8 +75,7 @@ contract FuzzTests is AzothTestBase {
         vm.stopPrank();
 
         UserSnapshot memory snap = _snapshotUser(alice);
-        assertGt(snap.almHeld, 0, "should have ALM shares");
-        assertGt(snap.stableDebt, 0, "should have stable debt");
+        assertGt(snap.vaultShares, 0, "should have vault shares");
     }
 
     function testFuzz_deposit_borrowMatchesDepositValue(uint256 amount) public {
@@ -88,8 +87,7 @@ contract FuzzTests is AzothTestBase {
         UserSnapshot memory snap = _snapshotUser(alice);
         // The deposit value and borrow value should be roughly equal (2x leverage: deposit X volatile, borrow X in stable)
         // Just verify both are non-zero and debt is in a reasonable range
-        assertGt(snap.stableDebt, 0, "should have debt");
-        assertGt(snap.almHeld, 0, "should have ALM");
+        assertGt(snap.vaultShares, 0, "should have vault shares");
     }
 
     function testFuzz_withdraw_neverReturnsMoreThanDeposited(uint256 amount) public {
@@ -110,7 +108,7 @@ contract FuzzTests is AzothTestBase {
         _supplyUsdc(carol, 200_000e6);
         _openPosition(alice, 1 ether);
 
-        (uint256 collateralBefore, uint256 owed) = cdp.debts(alice);
+        (uint256 collateralBefore, uint256 owed) = cdp.debts(address(vault));
         repayAmount = bound(repayAmount, 1, owed);
 
         _crashPriceAndOracle(5000 ether, 500e8);

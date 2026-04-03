@@ -43,6 +43,10 @@ contract InvariantHandler is AzothTestBase {
         return bob;
     }
 
+    function getVault() external view returns (AzothVault) {
+        return vault;
+    }
+
     function setUp() public override {
         super.setUp();
         // Bootstrap the pool with USDC supply
@@ -118,7 +122,7 @@ contract InvariantHandler is AzothTestBase {
     function handler_payDownAlice(uint256 amount) external {
         if (!aliceHasPosition) return;
 
-        (,, uint256 debt,) = hub.stakes(alice, poolId);
+        (, uint256 debt) = cdp.debts(address(vault));
         if (debt == 0) return;
         amount = bound(amount, 1e6, debt);
 
@@ -221,9 +225,10 @@ contract SystemInvariantTest is AzothTestBase {
         uint256 deadBal = IERC20(address(handlerAlm)).balanceOf(dead);
         uint256 cdpBal = IERC20(address(handlerAlm)).balanceOf(address(handler.getCdp()));
         uint256 hubBal = IERC20(address(handlerAlm)).balanceOf(address(handler.getHub()));
+        uint256 vaultBal = IERC20(address(handlerAlm)).balanceOf(address(handler.getVault()));
         uint256 almSelfBal = IERC20(address(handlerAlm)).balanceOf(address(handlerAlm));
 
-        uint256 knownHolders = deadBal + cdpBal + hubBal + almSelfBal;
+        uint256 knownHolders = deadBal + cdpBal + hubBal + vaultBal + almSelfBal;
         assertLe(knownHolders, supply, "known holders exceed supply");
     }
 

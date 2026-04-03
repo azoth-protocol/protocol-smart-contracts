@@ -6,7 +6,8 @@ import { AzothALM } from "../../src/core/engine/AzothALM.sol";
 
 contract EngineCoreTest is AzothTestBase {
     address constant DEAD = 0x000000000000000000000000000000000000dEaD;
-    uint256 constant SEED_LOCK = 1e15;
+
+    function SEED_LOCK() internal view returns (uint256) { return alm.seedLock(); }
 
     // ═══════════════════════════════════════════════════════════════
     //  SETUP: carol supplies USDC to CDP so hub.open can borrow
@@ -49,7 +50,7 @@ contract EngineCoreTest is AzothTestBase {
         _aliceOpensPosition(1 ether);
 
         uint256 deadBalance = IERC20(address(alm)).balanceOf(DEAD);
-        assertEq(deadBalance, SEED_LOCK, "DEAD should hold exactly SEED_LOCK shares");
+        assertEq(deadBalance, SEED_LOCK(), "DEAD should hold exactly SEED_LOCK shares");
     }
 
     function test_addLiquidity_first_deploysLiquidity() public {
@@ -183,8 +184,8 @@ contract EngineCoreTest is AzothTestBase {
         _bobOpensPosition(2 ether);
 
         UserSnapshot memory bobSnap = _snapshotUser(bob);
-        uint256 bobAlm = bobSnap.almHeld;
-        assertGt(bobAlm, 0, "bob should have ALM held");
+        uint256 bobAlm = bobSnap.vaultShares;
+        assertGt(bobAlm, 0, "bob should have vault shares");
 
         // Close bob's position (which calls removeLiquidity internally)
         uint256 bobWethBefore = IERC20(WETH).balanceOf(bob);
@@ -362,8 +363,7 @@ contract EngineCoreTest is AzothTestBase {
 
         UserSnapshot memory aliceAfter = _snapshotUser(alice);
         // Alice's ALM held in CDP should be unchanged
-        assertEq(aliceAfter.almHeld, aliceBefore.almHeld, "alice ALM should be unchanged after bob deposits");
-        assertEq(aliceAfter.stableDebt, aliceBefore.stableDebt, "alice debt should be unchanged after bob deposits");
+        assertEq(aliceAfter.vaultShares, aliceBefore.vaultShares, "alice vault shares should be unchanged after bob deposits");
     }
 
     function test_addLiquidity_subsequent_almSupplyIncreasesExactly() public {
@@ -477,7 +477,7 @@ contract EngineCoreTest is AzothTestBase {
 
         // Total supply should be exactly SEED_LOCK (locked to dead address)
         uint256 totalSupply = IERC20(address(alm)).totalSupply();
-        assertEq(totalSupply, SEED_LOCK, "only SEED_LOCK should remain after last withdrawal");
+        assertEq(totalSupply, SEED_LOCK(), "only SEED_LOCK should remain after last withdrawal");
     }
 
     function test_removeLiquidity_burnFromAllThreeRanges() public {

@@ -25,6 +25,7 @@ interface IAzothALM {
     function emergencyExitPool() external;
     function readSlots(bytes32[] calldata slots) external view returns (bytes32[] memory);
     function totalHoldings() external view returns (uint256 totalA, uint256 totalB);
+    function totalHoldingsWithFees() external view returns (uint256 totalA, uint256 totalB);
 
     // ── Storage getters ──────────────────────────────────────
     function wLower() external view returns (int24);

@@ -57,9 +57,9 @@ contract AzothCDP is Initializable, ERC4626Upgradeable, ReentrancyGuardUpgradeab
         config = IAzothConfig(_config);
         poolId = _poolId;
         stableToken = IERC20(_stableToken);
-        stableDecimals = 6; // USDC
 
         IAzothConfig.PoolEntry memory p = config.getPool(_poolId);
+        stableDecimals = p.decimalsStable;
         engine = IAzothALM(p.engine);
     }
 
@@ -69,8 +69,9 @@ contract AzothCDP is Initializable, ERC4626Upgradeable, ReentrancyGuardUpgradeab
 
     // ─── Modifiers ─────────────────────────────────────────────────
 
-    modifier onlyHub() {
-        if (msg.sender != config.hub()) revert NotHub();
+    modifier onlyHubOrVault() {
+        IAzothConfig.PoolEntry memory p = config.getPool(poolId);
+        if (msg.sender != config.hub() && msg.sender != p.vault) revert NotHub();
         _;
     }
 
@@ -80,7 +81,7 @@ contract AzothCDP is Initializable, ERC4626Upgradeable, ReentrancyGuardUpgradeab
     }
 
     modifier onlyGuardian() {
-        if (msg.sender != config.hub() && !config.keeper(msg.sender) && msg.sender != config.treasury()) revert NotGuardian();
+        if (msg.sender != config.treasury()) revert NotGuardian();
         _;
     }
 
@@ -162,31 +163,38 @@ contract AzothCDP is Initializable, ERC4626Upgradeable, ReentrancyGuardUpgradeab
 
     // ─── Hub-only Interface ────────────────────────────────────────
 
-    function openDebt(address user, uint256 stableAmount) external override onlyHub nonReentrant whenNotPaused {
+    function openDebt(address user, uint256 stableAmount) external override onlyHubOrVault nonReentrant whenNotPaused {
         _syncStateToLib();
         LendingCore.openDebt(_cdpState(), debts, user, stableAmount);
         _syncStateFromLib();
     }
 
-    function lockCollateral(address user, uint256 almAmount) external override onlyHub nonReentrant whenNotPaused {
+    function lockCollateral(address user, uint256 almAmount) external override onlyHubOrVault nonReentrant whenNotPaused {
         _syncStateToLib();
         LendingCore.lockCollateral(_cdpState(), debts, user, almAmount);
         _syncStateFromLib();
     }
 
-    function settleDebt(address user, uint256 stableAmount) external override onlyHub nonReentrant whenNotPaused {
+    function settleDebt(address user, uint256 stableAmount) external override onlyHubOrVault nonReentrant whenNotPaused {
         _syncStateToLib();
         LendingCore.settleDebt(_cdpState(), debts, user, stableAmount);
         _syncStateFromLib();
     }
 
-    function unlockCollateral(address user, uint256 almAmount) external override onlyHub nonReentrant whenNotPaused {
+    function unlockCollateral(address user, uint256 almAmount) external override onlyHubOrVault nonReentrant whenNotPaused {
         _syncStateToLib();
         LendingCore.unlockCollateral(_cdpState(), debts, user, almAmount);
         _syncStateFromLib();
     }
 
-    function boostCollateral(address user, uint256 amtA, uint256 amtB) external override onlyHub nonReentrant whenNotPaused returns (uint256 almMinted) {
+    function boostCollateral(address user, uint256 amtA, uint256 amtB)
+        external
+        override
+        onlyHubOrVault
+        nonReentrant
+        whenNotPaused
+        returns (uint256 almMinted)
+    {
         _syncStateToLib();
         almMinted = LendingCore.boostCollateral(_cdpState(), debts, user, amtA, amtB);
         _syncStateFromLib();
@@ -194,7 +202,7 @@ contract AzothCDP is Initializable, ERC4626Upgradeable, ReentrancyGuardUpgradeab
 
     // ─── Liquidation ───────────────────────────────────────────────
 
-    function seize(address user, uint256 repayAmount) external override onlyHub nonReentrant whenNotPaused returns (uint256 almTaken) {
+    function seize(address user, uint256 repayAmount) external override onlyHubOrVault nonReentrant whenNotPaused returns (uint256 almTaken) {
         _syncStateToLib();
         almTaken = LendingCore.seize(_cdpState(), debts, user, repayAmount);
         _syncStateFromLib();
@@ -205,13 +213,15 @@ contract AzothCDP is Initializable, ERC4626Upgradeable, ReentrancyGuardUpgradeab
     function harvestFees() external override onlyKeeper nonReentrant {
         (uint256 feeA, uint256 feeB) = engine.drainCdpFees();
 
-        // The stable portion (feeB) goes directly to earnedFeesStable.
-        // The volatile portion (feeA) is held by the contract; a future
-        // version can swap it to stable. For now we only account for feeB.
-        uint256 stableEquivalent = feeB;
-        earnedFeesStable += stableEquivalent;
+        earnedFeesStable += feeB;
 
-        emit FeesHarvested(feeA, feeB, stableEquivalent);
+        // Send volatile fees to treasury — cannot be accounted in stable-only pool
+        if (feeA > 0) {
+            IAzothConfig.PoolEntry memory p = config.getPool(poolId);
+            IERC20(p.volatile).safeTransfer(config.treasury(), feeA);
+        }
+
+        emit FeesHarvested(feeA, feeB, feeB);
     }
 
     // ─── Pause ─────────────────────────────────────────────────────

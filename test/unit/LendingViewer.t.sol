@@ -113,7 +113,7 @@ contract LendingViewerTest is AzothTestBase {
             uint256 collateralRatioBps,
             uint256 healthFactor,
             bool liquidatable
-        ) = lendingViewer.debtPosition(alice);
+        ) = lendingViewer.debtPosition(address(vault));
 
         assertGt(collateralALM, 0, "alice has collateral");
         assertGt(collateralValueUSD, 0, "collateral has USD value");
@@ -125,7 +125,7 @@ contract LendingViewerTest is AzothTestBase {
     }
 
     function test_debtPosition_healthFactorFormula() public view {
-        (, uint256 collateralValueUSD,, uint256 owedValueUSD,, uint256 healthFactor,) = lendingViewer.debtPosition(alice);
+        (, uint256 collateralValueUSD,, uint256 owedValueUSD,, uint256 healthFactor,) = lendingViewer.debtPosition(address(vault));
 
         uint24 liqThreshold = config.liquidationThresholdBps();
         // healthFactor = collateralValueUSD * 1e18 * 10000 / (owedValueUSD * liqThreshold)
@@ -137,13 +137,13 @@ contract LendingViewerTest is AzothTestBase {
         // Crash price and oracle to make alice undercollateralized
         _crashPriceAndOracle(5000 ether, 500e8);
 
-        (,,,,, uint256 hf, bool liquidatable) = lendingViewer.debtPosition(alice);
+        (,,,,, uint256 hf, bool liquidatable) = lendingViewer.debtPosition(address(vault));
         assertTrue(liquidatable, "should be liquidatable after crash");
         assertLt(hf, 1e18, "HF < 1 when liquidatable");
     }
 
     function test_debtPosition_liquidatable_false() public view {
-        (,,,,,, bool liquidatable) = lendingViewer.debtPosition(alice);
+        (,,,,,, bool liquidatable) = lendingViewer.debtPosition(address(vault));
         assertFalse(liquidatable, "healthy position not liquidatable");
     }
 
@@ -152,7 +152,7 @@ contract LendingViewerTest is AzothTestBase {
     // ═══════════════════════════════════════════════════════════════
 
     function test_liquidationTriggerPrice_belowCurrentForHealthy() public view {
-        uint256 triggerPrice = lendingViewer.liquidationTriggerPrice(alice);
+        uint256 triggerPrice = lendingViewer.liquidationTriggerPrice(address(vault));
         // For a healthy position, the trigger price should be below the current ETH price
         // Current ETH ~$2000, trigger should be well below
         assertLt(triggerPrice, 3000e18, "trigger price should be below current price");
@@ -165,15 +165,15 @@ contract LendingViewerTest is AzothTestBase {
     function test_maxRepayable_matchesFormula() public {
         _crashPriceAndOracle(5000 ether, 500e8);
 
-        uint256 maxRepay = lendingViewer.maxRepayableForLiquidation(alice);
-        (, uint256 owedStable) = cdp.debts(alice);
+        uint256 maxRepay = lendingViewer.maxRepayableForLiquidation(address(vault));
+        (, uint256 owedStable) = cdp.debts(address(vault));
         uint16 maxCloseBps = config.maxLiquidationCloseBps();
         uint256 expected = owedStable * uint256(maxCloseBps) / 10000;
         assertEq(maxRepay, expected, "maxRepay formula");
     }
 
     function test_maxRepayable_zeroForHealthy() public view {
-        uint256 maxRepay = lendingViewer.maxRepayableForLiquidation(alice);
+        uint256 maxRepay = lendingViewer.maxRepayableForLiquidation(address(vault));
         assertEq(maxRepay, 0, "no repay for healthy position");
     }
 
@@ -182,9 +182,9 @@ contract LendingViewerTest is AzothTestBase {
     // ═══════════════════════════════════════════════════════════════
 
     function test_borrowerEquityUSD_equalsCollateralMinusDebt() public view {
-        (, uint256 collateralValueUSD,, uint256 owedValueUSD,,,) = lendingViewer.debtPosition(alice);
+        (, uint256 collateralValueUSD,, uint256 owedValueUSD,,,) = lendingViewer.debtPosition(address(vault));
 
-        uint256 equity = lendingViewer.borrowerEquityUSD(alice);
+        uint256 equity = lendingViewer.borrowerEquityUSD(address(vault));
         if (collateralValueUSD > owedValueUSD) {
             assertEq(equity, collateralValueUSD - owedValueUSD, "equity = collateral - debt");
         } else {
@@ -193,7 +193,7 @@ contract LendingViewerTest is AzothTestBase {
     }
 
     function test_borrowerEquityInVolatile_correctConversion() public view {
-        uint256 equityVol = lendingViewer.borrowerEquityInVolatile(alice);
+        uint256 equityVol = lendingViewer.borrowerEquityInVolatile(address(vault));
         // Alice deposited 2 ETH worth. Her equity in volatile terms should be > 0.
         assertGt(equityVol, 0, "equity in volatile > 0 for healthy position");
     }
@@ -275,7 +275,7 @@ contract LendingViewerTest is AzothTestBase {
         _crashPriceAndOracle(5000 ether, 200e8);
 
         // Liquidate alice partially — the remaining debt becomes bad debt
-        (, uint256 owed) = cdp.debts(alice);
+        (, uint256 owed) = cdp.debts(address(vault));
         if (owed > 0) {
             uint256 repay = owed / 4;
             _liquidatePosition(eve, alice, repay);

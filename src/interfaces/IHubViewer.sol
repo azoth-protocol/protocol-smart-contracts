@@ -9,8 +9,7 @@ interface IHubViewer {
         string volatileSymbol;
         string stableSymbol;
         uint256 depositedVolatile;
-        uint256 almHeld;
-        uint256 stableDebt;
+        uint256 vaultShares;
         uint48 openedAt;
         uint256 almValueUSD;
         uint256 debtValueUSD;

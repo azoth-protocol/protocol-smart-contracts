@@ -108,6 +108,7 @@ contract AzothConfig is Initializable, UUPSUpgradeable, AccessControlUpgradeable
         p.lending = params.lending;
         p.engineViewer = params.engineViewer;
         p.lendingViewer = params.lendingViewer;
+        p.vault = params.vault;
         p.uniPool = params.uniPool;
         p.volatile = params.volatile;
         p.stable = params.stable;
@@ -248,6 +249,17 @@ contract AzothConfig is Initializable, UUPSUpgradeable, AccessControlUpgradeable
         if (_pools[pid].uniPool == address(0)) revert PoolNotFound();
         _pools[pid].feedVolatile = fVol;
         _pools[pid].feedStable = fStab;
+    }
+
+    function setPoolVault(bytes32 pid, address v) external override onlyRole(ADMIN_ROLE) {
+        if (_pools[pid].uniPool == address(0)) revert PoolNotFound();
+        _pools[pid].vault = v;
+    }
+
+    function setPoolViewers(bytes32 pid, address ev, address lv) external override onlyRole(ADMIN_ROLE) {
+        if (_pools[pid].uniPool == address(0)) revert PoolNotFound();
+        _pools[pid].engineViewer = ev;
+        _pools[pid].lendingViewer = lv;
     }
 
     function setKeeper(address k, bool v) external override onlyRole(ADMIN_ROLE) {

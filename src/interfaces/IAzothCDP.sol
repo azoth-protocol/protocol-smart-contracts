@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.26;
 
+/// @dev Hub-only functions may also be called by the AzothVault, which encapsulates
+///      the borrow-LP-lock cycle on behalf of Hub. Access control lives in the implementation.
 interface IAzothCDP {
     event StableSupplied(address indexed supplier, uint256 amount, uint256 shares);
     event StableRedeemed(address indexed supplier, uint256 amount, uint256 shares);

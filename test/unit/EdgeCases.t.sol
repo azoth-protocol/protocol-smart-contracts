@@ -28,6 +28,7 @@ contract EdgeCasesTest is AzothTestBase {
         assertTrue(almSupply > 0, "ALM supply should be > 0");
 
         // Close position — ALM burned except seed lock held by dead address
+        // and a small residual held by vault for its dead (seed lock) vault shares
         _closePosition(alice);
 
         uint256 almSupplyAfter = IERC20(address(alm)).totalSupply();
@@ -35,15 +36,19 @@ contract EdgeCasesTest is AzothTestBase {
         address dead = 0x000000000000000000000000000000000000dEaD;
         uint256 deadBal = IERC20(address(alm)).balanceOf(dead);
         assertEq(deadBal, 1e15, "dead should hold seed lock");
-        assertEq(almSupplyAfter, deadBal, "remaining supply should be only seed lock");
+
+        // Vault retains ALM collateral proportional to its dead (seed lock) vault shares
+        uint256 vaultAlm = IERC20(address(alm)).balanceOf(address(cdp));
+        assertGe(almSupplyAfter, deadBal, "remaining supply should be at least seed lock");
+        assertEq(almSupplyAfter, deadBal + vaultAlm, "remaining supply should be seed lock + vault residual");
     }
 
     // ─── Zero liquidity after emergency exit ───────────────────────
     function test_edge_zeroLiquidityInAllRanges() public {
         _openPosition(alice, 1 ether);
 
-        // Emergency exit drains all ranges
-        vm.prank(keeper);
+        // Emergency exit drains all ranges (onlyGuardian = treasury)
+        vm.prank(deployer);
         alm.emergencyExitPool();
 
         // All range boundaries should be zeroed
@@ -116,20 +121,20 @@ contract EdgeCasesTest is AzothTestBase {
     function test_edge_closeWithZeroDebt() public {
         _openPosition(alice, 1 ether);
 
-        (,, uint256 debt,) = hub.stakes(alice, poolId);
+        (, uint256 debt) = cdp.debts(address(vault));
         assertTrue(debt > 0, "should have debt");
 
         // Pay down all debt
         _payDownDebt(alice, debt);
 
-        (,, uint256 debtAfterPayDown,) = hub.stakes(alice, poolId);
+        (, uint256 debtAfterPayDown) = cdp.debts(address(vault));
         assertEq(debtAfterPayDown, 0, "debt should be 0 after payDown");
 
         // Close should still work
         _closePosition(alice);
 
-        (, uint256 almHeld,,) = hub.stakes(alice, poolId);
-        assertEq(almHeld, 0, "should have no position after close");
+        (, uint256 vaultShares,) = hub.stakes(alice, poolId);
+        assertEq(vaultShares, 0, "should have no position after close");
     }
 
     // ─── Double open reverts ───────────────────────────────────────
@@ -176,9 +181,10 @@ contract EdgeCasesTest is AzothTestBase {
     function test_edge_largeSingleDeposit() public {
         _openPosition(alice, 50 ether);
 
-        (uint256 dep, uint256 almHeld, uint256 debt,) = hub.stakes(alice, poolId);
+        (uint256 dep, uint256 vaultShares,) = hub.stakes(alice, poolId);
         assertTrue(dep == 50 ether, "deposited should be 50 ether");
-        assertTrue(almHeld > 0, "almHeld should be > 0");
+        assertTrue(vaultShares > 0, "vaultShares should be > 0");
+        (, uint256 debt) = cdp.debts(address(vault));
         assertTrue(debt > 0, "debt should be > 0");
     }
 

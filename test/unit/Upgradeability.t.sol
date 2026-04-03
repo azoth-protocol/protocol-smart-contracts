@@ -74,7 +74,7 @@ contract UpgradeabilityTest is AzothTestBase {
         _supplyUsdc(carol, 200_000e6);
         _openPosition(alice, 1 ether);
 
-        (uint256 dep,,,) = hub.stakes(alice, poolId);
+        (uint256 dep,,) = hub.stakes(alice, poolId);
         assertTrue(dep > 0, "deposit should be > 0");
 
         vm.prank(deployer);
@@ -83,7 +83,7 @@ contract UpgradeabilityTest is AzothTestBase {
         vm.prank(deployer);
         hub.upgradeToAndCall(address(v2Impl), "");
 
-        (uint256 depAfter,,,) = hub.stakes(alice, poolId);
+        (uint256 depAfter,,) = hub.stakes(alice, poolId);
         assertEq(depAfter, dep, "hub stake changed after upgrade");
     }
 

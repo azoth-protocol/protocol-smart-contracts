@@ -47,7 +47,6 @@ library LendingCore {
     // ─── openDebt ────────────────────────────────────────────────────
 
     function openDebt(CDPState storage s, mapping(address => DebtEntry) storage debts, address user, uint256 stableAmount) external {
-        if (debts[user].owedStable != 0) revert ExistingDebt();
         if (stableAmount == 0) revert ZeroAmount();
         if (s.poolAvailable < stableAmount) revert InsufficientPool();
 
@@ -56,7 +55,7 @@ library LendingCore {
 
         s.poolBorrowed += stableAmount;
         s.poolAvailable -= stableAmount;
-        debts[user].owedStable = stableAmount;
+        debts[user].owedStable += stableAmount;
         s.totalOwedStable += stableAmount;
 
         s.stableToken.safeTransfer(msg.sender, stableAmount);
@@ -101,23 +100,7 @@ library LendingCore {
         if (almAmount > d.collateralALM) revert ExceedsCollateral();
 
         if (d.owedStable > 0) {
-            uint256 remaining = d.collateralALM - almAmount;
-            if (remaining == 0) {
-                // Allow the Hub to unlock all collateral atomically (it settles debt in the same tx)
-                if (msg.sender != s.config.hub()) revert SettleDebtFirst();
-            } else {
-                // Ensure remaining collateral keeps CR above liquidation threshold
-                uint256 almPrice;
-                uint256 stablePrice;
-                {
-                    IAzothConfig.PoolEntry memory p = s.config.getPool(s.poolId);
-                    almPrice = _computeALMPrice(s, p);
-                    stablePrice = PriceFetcher.readUSD(p.feedStable);
-                }
-                uint24 liqThreshold = s.config.liquidationThresholdBps();
-                uint256 hf = LendingAccounting.computeHealthFactor(remaining, almPrice, d.owedStable, stablePrice, s.stableDecimals, liqThreshold);
-                if (hf < 1e18) revert Undercollateralized();
-            }
+            _checkUnlockAuth(s, d, almAmount);
         }
 
         d.collateralALM -= almAmount;
@@ -126,6 +109,22 @@ library LendingCore {
         IERC20(address(s.engine)).safeTransfer(msg.sender, almAmount);
 
         emit IAzothCDP.CollateralUnlocked(user, almAmount, d.collateralALM);
+    }
+
+    function _checkUnlockAuth(CDPState storage s, DebtEntry storage d, uint256 almAmount) private view {
+        IAzothConfig.PoolEntry memory p = s.config.getPool(s.poolId);
+        bool isAuthorized = msg.sender == s.config.hub() || msg.sender == p.vault;
+        uint256 remaining = d.collateralALM - almAmount;
+
+        if (remaining == 0) {
+            if (!isAuthorized) revert SettleDebtFirst();
+        } else if (!isAuthorized) {
+            uint256 almPrice = _computeALMPrice(s, p);
+            uint256 stablePrice = PriceFetcher.readUSD(p.feedStable);
+            uint24 liqThreshold = s.config.liquidationThresholdBps();
+            uint256 hf = LendingAccounting.computeHealthFactor(remaining, almPrice, d.owedStable, stablePrice, s.stableDecimals, liqThreshold);
+            if (hf < 1e18) revert Undercollateralized();
+        }
     }
 
     // ─── boostCollateral ─────────────────────────────────────────────
@@ -235,7 +234,7 @@ library LendingCore {
             return PriceFetcher.readUSD(p.feedVolatile);
         }
 
-        (uint256 holdingsA, uint256 holdingsB) = s.engine.totalHoldings();
+        (uint256 holdingsA, uint256 holdingsB) = s.engine.totalHoldingsWithFees();
 
         uint256 volPrice = PriceFetcher.readUSD(p.feedVolatile);
         uint256 stabPrice = PriceFetcher.readUSD(p.feedStable);

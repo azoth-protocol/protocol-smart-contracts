@@ -15,6 +15,7 @@ import { IAzothCDP } from "../src/interfaces/IAzothCDP.sol";
 import { IAzothHub } from "../src/interfaces/IAzothHub.sol";
 import { EngineViewer } from "../src/core/engine/EngineViewer.sol";
 import { LendingViewer } from "../src/core/lending/LendingViewer.sol";
+import { AzothVault } from "../src/core/vault/AzothVault.sol";
 
 interface ISwapRouter02 {
     struct ExactInputSingleParams {
@@ -71,6 +72,7 @@ abstract contract AzothTestBase is Test {
     AzothALM alm;
     AzothCDP cdp;
     AzothHub hub;
+    AzothVault public vault;
     EngineViewer engineViewer;
     LendingViewer lendingViewer;
 
@@ -96,8 +98,7 @@ abstract contract AzothTestBase is Test {
         uint256 usdcBalance;
         uint256 almBalance;
         uint256 depositedVolatile;
-        uint256 almHeld;
-        uint256 stableDebt;
+        uint256 vaultShares;
         uint48 openedAt;
     }
 
@@ -228,6 +229,7 @@ abstract contract AzothTestBase is Test {
                 lending: predictedCdp,
                 engineViewer: address(0),
                 lendingViewer: address(0),
+                vault: address(0),
                 feedVolatile: FEED_ETH_USD,
                 feedStable: FEED_USDC_USD,
                 wideRangeTicks: WIDE_RANGE_TICKS,
@@ -251,11 +253,24 @@ abstract contract AzothTestBase is Test {
         require(address(cdp) == predictedCdp, "CDP address mismatch");
         vm.label(address(cdp), "AzothCDP");
 
+        // ── Deploy AzothVault ─────────────────────────────────────────
+        AzothVault vaultImpl = new AzothVault();
+        vault = AzothVault(
+            address(new ERC1967Proxy(address(vaultImpl), abi.encodeCall(AzothVault.initialize, (address(config), poolId, "Azoth Vault WETH/USDC", "azVault"))))
+        );
+        vm.label(address(vault), "AzothVault");
+
+        // Set vault in config
+        config.setPoolVault(poolId, address(vault));
+
         // ── Deploy viewers ───────────────────────────────────────────
         engineViewer = new EngineViewer(address(alm), UNI_POOL, address(config), poolId);
         lendingViewer = new LendingViewer(address(cdp), address(config), poolId);
         vm.label(address(engineViewer), "EngineViewer");
         vm.label(address(lendingViewer), "LendingViewer");
+
+        // Set viewers in config (needed by Lens)
+        config.setPoolViewers(poolId, address(engineViewer), address(lendingViewer));
 
         // ── Configure registry ───────────────────────────────────────
         config.setHub(address(hub));
@@ -365,7 +380,7 @@ abstract contract AzothTestBase is Test {
         s.wethBalance = IERC20(WETH).balanceOf(user);
         s.usdcBalance = IERC20(USDC).balanceOf(user);
         s.almBalance = IERC20(address(alm)).balanceOf(user);
-        (s.depositedVolatile, s.almHeld, s.stableDebt, s.openedAt) = hub.stakes(user, poolId);
+        (s.depositedVolatile, s.vaultShares, s.openedAt) = hub.stakes(user, poolId);
     }
 
     // ═════════════════════════════════════════════════════════════════

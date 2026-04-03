@@ -38,7 +38,6 @@ contract AzothALM is Initializable, ERC20Upgradeable, ReentrancyGuardUpgradeable
     error ZeroDest();
 
     // ─── Constants ──────────────────────────────────────────────
-    uint256 private constant SEED_LOCK = 1e15;
     address private constant DEAD = 0x000000000000000000000000000000000000dEaD;
 
     // ─── Storage ────────────────────────────────────────────────
@@ -72,8 +71,9 @@ contract AzothALM is Initializable, ERC20Upgradeable, ReentrancyGuardUpgradeable
 
     // Caps
     uint256 public supplyCap;
+    uint256 public seedLock;
 
-    uint256[25] private __gap;
+    uint256[24] private __gap;
 
     // ─── Library State ──────────────────────────────────────────
     bytes32 private constant ALM_STATE_SLOT = keccak256("azoth.alm.state");
@@ -150,6 +150,10 @@ contract AzothALM is Initializable, ERC20Upgradeable, ReentrancyGuardUpgradeable
 
         int24 ts = p.tickSpacing;
         maxUsableTick = (int24(887272) / ts) * ts;
+
+        // Seed lock scales with the larger decimals token (e.g. 1e15 for 18-dec, 1e3 for 6-dec)
+        uint8 maxDec = p.decimalsVolatile > p.decimalsStable ? p.decimalsVolatile : p.decimalsStable;
+        seedLock = maxDec > 3 ? 10 ** (maxDec - 3) : 1;
     }
 
     function _authorizeUpgrade(address) internal view override {
@@ -174,7 +178,7 @@ contract AzothALM is Initializable, ERC20Upgradeable, ReentrancyGuardUpgradeable
     }
 
     modifier onlyGuardian() {
-        if (msg.sender != config.hub() && !config.keeper(msg.sender) && msg.sender != config.treasury()) revert NotGuardian();
+        if (msg.sender != config.treasury()) revert NotGuardian();
         _;
     }
 
@@ -204,11 +208,11 @@ contract AzothALM is Initializable, ERC20Upgradeable, ReentrancyGuardUpgradeable
             if (usedB > 0) tokenB.safeTransferFrom(msg.sender, address(this), usedB);
 
             minted = usedA > usedB ? usedA : usedB;
-            if (minted <= SEED_LOCK) revert InsufficientSeed();
+            if (minted <= seedLock) revert InsufficientSeed();
 
-            _mint(DEAD, SEED_LOCK);
+            _mint(DEAD, seedLock);
             unchecked {
-                minted = minted - SEED_LOCK;
+                minted = minted - seedLock;
             }
             _mint(recipient, minted);
         } else {
@@ -412,6 +416,37 @@ contract AzothALM is Initializable, ERC20Upgradeable, ReentrancyGuardUpgradeable
 
         totalA = wA + bA + lA + idleA;
         totalB = wB + bB + lB + idleB;
+    }
+
+    /// @notice Total holdings including the vault's share of unclaimed Uniswap V3 fees.
+    ///         Excludes the CDP and treasury fee portions. Used for accurate ALM token pricing.
+    function totalHoldingsWithFees() external view override returns (uint256 totalA, uint256 totalB) {
+        (totalA, totalB) = this.totalHoldings();
+
+        // Compute gross unclaimed fees across all ranges
+        uint256 grossFeeA;
+        uint256 grossFeeB;
+        if (wLower != wUpper) {
+            (uint128 fA, uint128 fB) = EngineRanges.pendingFees(uniPool, address(this), wLower, wUpper);
+            grossFeeA += uint256(fA);
+            grossFeeB += uint256(fB);
+        }
+        if (bLower != bUpper) {
+            (uint128 fA, uint128 fB) = EngineRanges.pendingFees(uniPool, address(this), bLower, bUpper);
+            grossFeeA += uint256(fA);
+            grossFeeB += uint256(fB);
+        }
+        if (lLower != lUpper) {
+            (uint128 fA, uint128 fB) = EngineRanges.pendingFees(uniPool, address(this), lLower, lUpper);
+            grossFeeA += uint256(fA);
+            grossFeeB += uint256(fB);
+        }
+
+        // Only add the vault's share (gross minus CDP + treasury portions)
+        uint256 deductBps = uint256(config.cdpFeeShareBps()) + uint256(config.protocolFeeShareBps());
+        uint256 vaultBps = 10000 - deductBps;
+        totalA += grossFeeA * vaultBps / 10000;
+        totalB += grossFeeB * vaultBps / 10000;
     }
 
     function _rangeTokensView(int24 lower, int24 upper) private view returns (uint256 amountA, uint256 amountB) {

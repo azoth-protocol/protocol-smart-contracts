@@ -10,6 +10,7 @@ import { IAzothConfig } from "../src/interfaces/IAzothConfig.sol";
 import { AzothALM } from "../src/core/engine/AzothALM.sol";
 import { AzothCDP } from "../src/core/lending/AzothCDP.sol";
 import { AzothHub } from "../src/core/hub/AzothHub.sol";
+import { AzothVault } from "../src/core/vault/AzothVault.sol";
 import { EngineViewer } from "../src/core/engine/EngineViewer.sol";
 import { LendingViewer } from "../src/core/lending/LendingViewer.sol";
 import { HubViewer } from "../src/core/hub/HubViewer.sol";
@@ -31,7 +32,7 @@ contract Deploy is Script {
     uint24 constant WIDE_WEIGHT = 3000; // 30%
 
     // ─── Seed amounts ────────────────────────────────────────────
-    uint256 constant SEED_USDC = 30e6; // 30 USDC
+    uint256 constant SEED_USDC = 15e6; // 30 USDC
     uint256 constant SEED_WETH = 0.005 ether; // 0.005 WETH
 
     function run() external {
@@ -80,6 +81,7 @@ contract Deploy is Script {
                     lending: predictedCdp,
                     engineViewer: address(0),
                     lendingViewer: address(0),
+                    vault: address(0),
                     feedVolatile: FEED_ETH,
                     feedStable: FEED_USDC,
                     wideRangeTicks: WIDE_RANGE,
@@ -104,10 +106,22 @@ contract Deploy is Script {
             );
             require(address(cdp) == predictedCdp, "CDP address mismatch");
             console.log("AzothCDP:", address(cdp));
+
+            // 7. Deploy AzothVault (proxy)
+            AzothVault vaultImpl = new AzothVault();
+            AzothVault vault = AzothVault(
+                address(
+                    new ERC1967Proxy(address(vaultImpl), abi.encodeCall(AzothVault.initialize, (address(config), poolId, "Azoth Vault WETH/USDC", "azVault")))
+                )
+            );
+            console.log("AzothVault:", address(vault));
+
+            // Set vault in config
+            config.setPoolVault(poolId, address(vault));
         }
 
         {
-            // 7. Deploy viewers
+            // 8. Deploy viewers
             EngineViewer engineViewer = new EngineViewer(address(alm), UNI_POOL, address(config), poolId);
             LendingViewer lendingViewer = new LendingViewer(address(cdp), address(config), poolId);
             HubViewer hubViewer = new HubViewer(address(hub), address(config));
@@ -117,20 +131,23 @@ contract Deploy is Script {
             console.log("LendingViewer:", address(lendingViewer));
             console.log("HubViewer:", address(hubViewer));
             console.log("AzothLens:", address(lens));
+
+            // Set viewers in config (needed by Lens)
+            config.setPoolViewers(poolId, address(engineViewer), address(lendingViewer));
         }
 
-        // 8. Configure registry
+        // 9. Configure registry
         config.setHub(address(hub));
         config.setTreasury(deployer);
         config.setKeeper(deployer, true);
         config.setSwapRouter(SWAP_ROUTER, true);
 
-        // 9. Seed CDP with 30 USDC
+        // 10. Seed CDP with 30 USDC
         IERC20(USDC).approve(address(cdp), SEED_USDC);
         cdp.deposit(SEED_USDC, deployer);
         console.log("Seeded CDP with 30 USDC");
 
-        // 10. Deposit 0.005 WETH via Hub
+        // 11. Deposit 0.005 WETH via Hub
         IERC20(WETH).approve(address(hub), SEED_WETH);
         hub.open(poolId, SEED_WETH, 0);
         console.log("Deposited 0.005 WETH via Hub");
@@ -143,5 +160,5 @@ contract Deploy is Script {
     }
 }
 
-// source .env && forge script script/Deploy.s.sol:Deploy --rpc-url $ARB_RPC_URL --private-key $PRIVATE_KEY --broadcast --slow --verify --etherscan-api-key $ARBISCAN_API_KEY -vv
 // source .env && forge script script/Deploy.s.sol:Deploy --rpc-url $ARB_RPC_URL --private-key $PRIVATE_KEY -vv
+// source .env && forge script script/Deploy.s.sol:Deploy --rpc-url $ARB_RPC_URL --private-key $PRIVATE_KEY --broadcast --slow --verify --etherscan-api-key $ARBISCAN_API_KEY -vv

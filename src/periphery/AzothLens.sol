@@ -3,6 +3,7 @@ pragma solidity ^0.8.26;
 
 import { IAzothConfig } from "../interfaces/IAzothConfig.sol";
 import { IAzothHub } from "../interfaces/IAzothHub.sol";
+import { IAzothVault } from "../interfaces/IAzothVault.sol";
 import { IEngineViewer } from "../interfaces/IEngineViewer.sol";
 import { ILendingViewer } from "../interfaces/ILendingViewer.sol";
 import { IHubViewer } from "../interfaces/IHubViewer.sol";
@@ -72,11 +73,22 @@ contract AzothLens is IAzothLens {
         card.cdpAvailable = cdp.poolAvailable();
         card.cdpUtilBps = deposits > 0 ? cdp.poolBorrowed() * 10000 / deposits : 0;
         uint256 supply = IERC20(address(cdp)).totalSupply();
-        card.cdpSharePrice = supply > 0 ? cdp.totalAssets() * 1e6 / supply : 1e6;
+        uint256 stableUnit = 10 ** p.decimalsStable;
+        card.cdpSharePrice = supply > 0 ? cdp.totalAssets() * stableUnit / supply : stableUnit;
         card.cdpFeesEarned = cdp.earnedFeesStable();
         card.totalDepositsVolatile = hubViewer.poolVolatileDeposited(poolId);
         card.activeUsers = hubViewer.poolActiveUsers(poolId);
         card.live = p.live;
+
+        // Vault data
+        if (p.vault != address(0)) {
+            IAzothVault vault = IAzothVault(p.vault);
+            card.vaultSharePrice = vault.sharePrice();
+            card.vaultTotalShares = IERC20(p.vault).totalSupply();
+            card.vaultTotalCollateralALM = vault.totalCollateralALM();
+            card.vaultTotalDebtStable = vault.totalDebtStable();
+            card.vaultHealthFactor = vault.healthFactor();
+        }
     }
 
     function allPoolCards() external view override returns (PoolCard[] memory) {
@@ -123,8 +135,7 @@ contract AzothLens is IAzothLens {
         entry.poolId = poolId;
         entry.pairLabel = string.concat(IERC20Metadata(p.volatile).symbol(), "/", IERC20Metadata(p.stable).symbol());
         entry.depositedVolatile = sv.depositedVolatile;
-        entry.almHeld = sv.almHeld;
-        entry.stableDebt = sv.stableDebt;
+        entry.vaultShares = sv.vaultShares;
         entry.almValueUSD = sv.almValueUSD;
         entry.debtValueUSD = sv.debtValueUSD;
         entry.currentEquityUSD = sv.equityUSD;
@@ -160,8 +171,8 @@ contract AzothLens is IAzothLens {
             uint256 shares = IERC20(lending).balanceOf(user);
             if (shares > 0) {
                 IAzothCDP cdp = IAzothCDP(lending);
-                uint256 supply = IERC20(lending).totalSupply();
-                uint256 redeemable = supply > 0 ? shares * cdp.totalAssets() / supply : 0;
+                uint256 cdpSupply = IERC20(lending).totalSupply();
+                uint256 redeemable = cdpSupply > 0 ? shares * cdp.totalAssets() / cdpSupply : 0;
                 uint256 stabPrice = PriceFetcher.readUSD(p.feedStable);
                 views[idx] = SupplierView({
                     poolId: pools[i],
@@ -188,27 +199,29 @@ contract AzothLens is IAzothLens {
         returns (uint256 borrow, uint256 estALM, uint256 crBps, uint256 liqPrice)
     {
         IAzothConfig.PoolEntry memory p = config.getPool(poolId);
+        IAzothVault vault = IAzothVault(p.vault);
         uint256 volPrice = PriceFetcher.readUSD(p.feedVolatile);
         uint256 stabPrice = PriceFetcher.readUSD(p.feedStable);
         borrow = TokenMath.fromUSD(TokenMath.toUSD(volatileAmount, volPrice, p.decimalsVolatile), stabPrice, p.decimalsStable);
-        IEngineViewer ev = IEngineViewer(p.engineViewer);
-        (estALM,,) = ev.previewDeposit(volatileAmount, borrow);
+        estALM = vault.previewDeposit(volatileAmount);
         crBps = 20000;
         liqPrice = volPrice * uint256(config.liquidationThresholdBps()) / 20000;
     }
 
     function estimateClose(address user, bytes32 poolId) external view override returns (uint256 estVolatile, uint256 debtRepay, int256 estPnl) {
         IHubViewer.StakeView memory sv = hubViewer.stakeDetails(user, poolId);
-        if (sv.almHeld == 0) return (0, 0, 0);
+        if (sv.vaultShares == 0) return (0, 0, 0);
         IAzothConfig.PoolEntry memory p = config.getPool(poolId);
-        IEngineViewer ev = IEngineViewer(p.engineViewer);
-        (uint256 getA, uint256 getB) = ev.previewWithdraw(sv.almHeld);
-        estVolatile = getA;
-        debtRepay = sv.stableDebt;
+        IAzothVault vault = IAzothVault(p.vault);
+
+        estVolatile = vault.previewWithdraw(sv.vaultShares);
+
+        // Per-user debt from vault
+        uint256 totalSupply = IERC20(p.vault).totalSupply();
+        debtRepay = totalSupply > 0 ? vault.totalDebtStable() * sv.vaultShares / totalSupply : 0;
+
         uint256 volPrice = PriceFetcher.readUSD(p.feedVolatile);
-        uint256 stabPrice = PriceFetcher.readUSD(p.feedStable);
-        uint256 netStable = getB > sv.stableDebt ? getB - sv.stableDebt : 0;
-        uint256 valueBack = TokenMath.toUSD(estVolatile, volPrice, p.decimalsVolatile) + TokenMath.toUSD(netStable, stabPrice, p.decimalsStable);
+        uint256 valueBack = TokenMath.toUSD(estVolatile, volPrice, p.decimalsVolatile);
         uint256 depValue = TokenMath.toUSD(sv.depositedVolatile, volPrice, p.decimalsVolatile);
         estPnl = int256(valueBack) - int256(depValue);
     }
@@ -223,11 +236,14 @@ contract AzothLens is IAzothLens {
         IAzothConfig.PoolEntry memory p = config.getPool(poolId);
         IEngineViewer ev = IEngineViewer(p.engineViewer);
         (estALM,,) = ev.previewDeposit(amtA, amtB);
-        uint256 newAlm = sv.almHeld + estALM;
+        uint256 newAlm = sv.vaultShares + estALM;
         uint256 almPriceUSD = ev.tokenPriceUSD();
         uint256 almValueUSD = newAlm * almPriceUSD / 1e18;
         uint256 stabPrice = PriceFetcher.readUSD(p.feedStable);
-        uint256 debtUSD = TokenMath.toUSD(sv.stableDebt, stabPrice, p.decimalsStable);
+        IAzothVault vault = IAzothVault(p.vault);
+        uint256 totalSupply = IERC20(p.vault).totalSupply();
+        uint256 debt = totalSupply > 0 ? vault.totalDebtStable() * sv.vaultShares / totalSupply : 0;
+        uint256 debtUSD = TokenMath.toUSD(debt, stabPrice, p.decimalsStable);
         newCR = debtUSD > 0 ? almValueUSD * 10000 / debtUSD : type(uint256).max;
         uint256 volPrice = PriceFetcher.readUSD(p.feedVolatile);
         newLiqPrice = volPrice * uint256(config.liquidationThresholdBps()) * debtUSD / (almValueUSD * 10000);
@@ -241,10 +257,13 @@ contract AzothLens is IAzothLens {
     {
         IHubViewer.StakeView memory sv = hubViewer.stakeDetails(user, poolId);
         IAzothConfig.PoolEntry memory p = config.getPool(poolId);
-        newDebt = sv.stableDebt > stable ? sv.stableDebt - stable : 0;
+        IAzothVault vault = IAzothVault(p.vault);
+        uint256 totalSupply = IERC20(p.vault).totalSupply();
+        uint256 currentDebt = totalSupply > 0 ? vault.totalDebtStable() * sv.vaultShares / totalSupply : 0;
+        newDebt = currentDebt > stable ? currentDebt - stable : 0;
         IEngineViewer ev = IEngineViewer(p.engineViewer);
         uint256 almPriceUSD = ev.tokenPriceUSD();
-        uint256 almValueUSD = sv.almHeld * almPriceUSD / 1e18;
+        uint256 almValueUSD = sv.vaultShares * almPriceUSD / 1e18;
         uint256 stabPrice = PriceFetcher.readUSD(p.feedStable);
         uint256 debtUSD = TokenMath.toUSD(newDebt, stabPrice, p.decimalsStable);
         newCR = debtUSD > 0 ? almValueUSD * 10000 / debtUSD : type(uint256).max;
@@ -281,8 +300,10 @@ contract AzothLens is IAzothLens {
         bytes32[] memory pools = config.getAllPoolIds();
         uint256 usersLen = users.length;
         uint256 poolsLen = pools.length;
+
+        // With vault architecture, liquidation is at vault level, not per-user.
+        // We still scan users to find those with positions in unhealthy vaults.
         uint256 count;
-        // First pass: count liquidatable
         for (uint256 i; i < usersLen;) {
             for (uint256 j; j < poolsLen;) {
                 if (hubViewer.hasPosition(users[i], pools[j])) {
@@ -299,23 +320,12 @@ contract AzothLens is IAzothLens {
         }
         LiquidatablePosition[] memory results = new LiquidatablePosition[](count);
         uint256 idx;
-        uint16 maxCloseBps = config.maxLiquidationCloseBps();
-        uint16 bonusBps = config.liquidationBonusBps();
         for (uint256 i; i < usersLen;) {
             for (uint256 j; j < poolsLen;) {
                 if (hubViewer.hasPosition(users[i], pools[j])) {
                     IHubViewer.StakeView memory sv = hubViewer.stakeDetails(users[i], pools[j]);
                     if (sv.liquidatable) {
-                        results[idx] = LiquidatablePosition({
-                            user: users[i],
-                            poolId: pools[j],
-                            debt: sv.stableDebt,
-                            collateralValueUSD: sv.almValueUSD,
-                            healthFactor: sv.healthFactor,
-                            maxRepay: sv.stableDebt * uint256(maxCloseBps) / 10000,
-                            estimatedBonus: sv.stableDebt * uint256(maxCloseBps) * uint256(bonusBps) / (10000 * 10000)
-                        });
-                        idx++;
+                        results[idx++] = _buildLiqPos(users[i], pools[j], sv);
                     }
                 }
                 unchecked {
@@ -327,5 +337,24 @@ contract AzothLens is IAzothLens {
             }
         }
         return results;
+    }
+
+    function _buildLiqPos(address user, bytes32 poolId, IHubViewer.StakeView memory sv) internal view returns (LiquidatablePosition memory) {
+        IAzothConfig.PoolEntry memory p = config.getPool(poolId);
+        IAzothVault vault = IAzothVault(p.vault);
+        uint256 totalSupply = IERC20(p.vault).totalSupply();
+        uint256 userShares = sv.vaultShares;
+        uint256 debt = totalSupply > 0 ? vault.totalDebtStable() * userShares / totalSupply : 0;
+        uint16 maxCloseBps = config.maxLiquidationCloseBps();
+        uint16 bonusBps = config.liquidationBonusBps();
+        return LiquidatablePosition({
+            user: user,
+            poolId: poolId,
+            debt: debt,
+            collateralValueUSD: sv.almValueUSD,
+            healthFactor: sv.healthFactor,
+            maxRepay: debt * uint256(maxCloseBps) / 10000,
+            estimatedBonus: debt * uint256(maxCloseBps) * uint256(bonusBps) / (10000 * 10000)
+        });
     }
 }

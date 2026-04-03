@@ -63,10 +63,11 @@ contract LendingViewer is ILendingViewer {
     // ── Share pricing ──────────────────────────────────────
 
     function sharePrice() external view override returns (uint256) {
-        // Total supply of the ERC4626 vault shares
         uint256 supply = IERC20(address(lending)).totalSupply();
-        if (supply == 0) return 1e6;
-        return lending.totalAssets() * 1e6 / supply;
+        uint8 dec = _stableDecimals();
+        uint256 unit = 10 ** dec;
+        if (supply == 0) return unit;
+        return lending.totalAssets() * unit / supply;
     }
 
     function poolTotalAssets() external view override returns (uint256) {

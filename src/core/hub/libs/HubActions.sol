@@ -4,11 +4,9 @@ pragma solidity ^0.8.26;
 import { IERC20 } from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import { SafeERC20 } from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
 import { IAzothConfig } from "../../../interfaces/IAzothConfig.sol";
-import { IAzothALM } from "../../../interfaces/IAzothALM.sol";
+import { IAzothVault } from "../../../interfaces/IAzothVault.sol";
 import { IAzothCDP } from "../../../interfaces/IAzothCDP.sol";
 import { IAzothHub } from "../../../interfaces/IAzothHub.sol";
-import { TokenMath } from "../../../libraries/TokenMath.sol";
-import { PriceFetcher } from "../../../libraries/PriceFetcher.sol";
 
 library HubActions {
     using SafeERC20 for IERC20;
@@ -17,13 +15,12 @@ library HubActions {
     error PoolNotLive();
     error PositionExists();
     error ZeroAmount();
-    error SlippageALM();
+    error SlippageShares();
     error NoPosition();
     error InvalidAmount();
     error SlippageVolatile();
     error ZeroAmounts();
     error NoDebt();
-    error DebtRatioWorsened();
 
     struct HubState {
         IAzothConfig config;
@@ -38,46 +35,30 @@ library HubActions {
         mapping(bytes32 => uint256) storage poolUserCount,
         bytes32 poolId,
         uint256 volatileAmount,
-        uint256 minALM
+        uint256 minShares
     ) external {
         IAzothConfig.PoolEntry memory pool = s.config.getPool(poolId);
         if (!pool.live) revert PoolNotLive();
-        if (stakes[msg.sender][poolId].almHeld != 0) revert PositionExists();
+        if (stakes[msg.sender][poolId].vaultShares != 0) revert PositionExists();
         if (volatileAmount == 0) revert ZeroAmount();
 
+        IAzothVault vault = IAzothVault(pool.vault);
         IERC20 volatile_ = IERC20(pool.volatile);
-        IERC20 stable_ = IERC20(pool.stable);
-        IAzothALM alm = IAzothALM(pool.engine);
-        IAzothCDP cdp = IAzothCDP(pool.lending);
 
         // Pull volatile from user
         volatile_.safeTransferFrom(msg.sender, address(this), volatileAmount);
 
-        // Compute equal-USD-value borrow in stable
-        uint256 volPrice = PriceFetcher.readUSD(pool.feedVolatile);
-        uint256 stabPrice = PriceFetcher.readUSD(pool.feedStable);
-        uint256 borrowStable = TokenMath.fromUSD(TokenMath.toUSD(volatileAmount, volPrice, pool.decimalsVolatile), stabPrice, pool.decimalsStable);
-
-        // Borrow stable from CDP -> stable flows to Hub
-        cdp.openDebt(msg.sender, borrowStable);
-
-        // Add liquidity to ALM with volatile + stable
-        volatile_.forceApprove(address(alm), volatileAmount);
-        stable_.forceApprove(address(alm), borrowStable);
-        (uint256 almMinted,,) = alm.addLiquidity(volatileAmount, borrowStable, 0, 0, address(this));
-        if (almMinted < minALM) revert SlippageALM();
-
-        // Lock ALM tokens as collateral in CDP
-        IERC20(address(alm)).forceApprove(address(cdp), almMinted);
-        cdp.lockCollateral(msg.sender, almMinted);
+        // Transfer to vault and deposit
+        volatile_.forceApprove(address(vault), volatileAmount);
+        volatile_.safeTransfer(address(vault), volatileAmount);
+        uint256 sharesMinted = vault.depositFor(msg.sender, volatileAmount, minShares);
 
         // Record stake
-        stakes[msg.sender][poolId] =
-            IAzothHub.Stake({ depositedVolatile: volatileAmount, almHeld: almMinted, stableDebt: borrowStable, openedAt: uint48(block.timestamp) });
+        stakes[msg.sender][poolId] = IAzothHub.Stake({ depositedVolatile: volatileAmount, vaultShares: sharesMinted, openedAt: uint48(block.timestamp) });
         poolTotalDepositsVolatile[poolId] += volatileAmount;
         poolUserCount[poolId] += 1;
 
-        emit IAzothHub.PositionOpened(msg.sender, poolId, volatileAmount, borrowStable, almMinted);
+        emit IAzothHub.PositionOpened(msg.sender, poolId, volatileAmount, 0, sharesMinted);
     }
 
     // ─── close ─────────────────────────────────────────────────────────
@@ -91,44 +72,15 @@ library HubActions {
         uint256 minVolatileOut
     ) external {
         IAzothHub.Stake memory stake = stakes[msg.sender][poolId];
-        if (stake.almHeld == 0) revert NoPosition();
+        if (stake.vaultShares == 0) revert NoPosition();
 
-        uint256 remainingVolatile;
-        uint256 remainingStable;
-        uint256 debtToRepay = stake.stableDebt;
+        IAzothConfig.PoolEntry memory pool = s.config.getPool(poolId);
+        IAzothVault vault = IAzothVault(pool.vault);
 
-        {
-            IAzothConfig.PoolEntry memory pool = s.config.getPool(poolId);
-            IAzothALM alm = IAzothALM(pool.engine);
-            IAzothCDP cdp = IAzothCDP(pool.lending);
+        uint256 volatileOut = vault.withdrawFor(msg.sender, stake.vaultShares, minVolatileOut);
 
-            cdp.unlockCollateral(msg.sender, stake.almHeld);
-
-            IERC20(address(alm)).forceApprove(address(alm), stake.almHeld);
-            (uint256 gotA, uint256 gotB) = alm.removeLiquidity(stake.almHeld, 0, 0, address(this));
-
-            uint256 stableForDebt = gotB < debtToRepay ? gotB : debtToRepay;
-
-            // If LP proceeds don't cover the full debt, pull shortfall from user
-            uint256 debtRemaining = debtToRepay - stableForDebt;
-            if (debtRemaining > 0) {
-                IERC20(pool.stable).safeTransferFrom(msg.sender, address(this), debtRemaining);
-                stableForDebt = debtToRepay;
-            }
-
-            if (stableForDebt > 0) {
-                IERC20(pool.stable).forceApprove(address(cdp), stableForDebt);
-                cdp.settleDebt(msg.sender, stableForDebt);
-            }
-
-            remainingVolatile = gotA;
-            remainingStable = gotB > debtToRepay ? gotB - debtToRepay : 0;
-
-            if (remainingVolatile < minVolatileOut) revert SlippageVolatile();
-
-            if (remainingVolatile > 0) IERC20(pool.volatile).safeTransfer(msg.sender, remainingVolatile);
-            if (remainingStable > 0) IERC20(pool.stable).safeTransfer(msg.sender, remainingStable);
-        }
+        // Forward volatile to user
+        if (volatileOut > 0) IERC20(pool.volatile).safeTransfer(msg.sender, volatileOut);
 
         uint256 deposited = stake.depositedVolatile;
         delete stakes[msg.sender][poolId];
@@ -137,7 +89,7 @@ library HubActions {
             poolUserCount[poolId] -= 1;
         }
 
-        emit IAzothHub.PositionClosed(msg.sender, poolId, remainingVolatile, remainingStable, debtToRepay);
+        emit IAzothHub.PositionClosed(msg.sender, poolId, volatileOut, 0, 0);
     }
 
     // ─── reduce ────────────────────────────────────────────────────────
@@ -147,55 +99,26 @@ library HubActions {
         mapping(address => mapping(bytes32 => IAzothHub.Stake)) storage stakes,
         mapping(bytes32 => uint256) storage poolTotalDepositsVolatile,
         bytes32 poolId,
-        uint256 almToRemove,
+        uint256 sharesToRemove,
         uint256 minVolatileOut
     ) external {
         IAzothHub.Stake storage stake = stakes[msg.sender][poolId];
-        if (stake.almHeld == 0) revert NoPosition();
-        if (almToRemove == 0 || almToRemove >= stake.almHeld) revert InvalidAmount();
+        if (stake.vaultShares == 0) revert NoPosition();
+        if (sharesToRemove == 0 || sharesToRemove >= stake.vaultShares) revert InvalidAmount();
 
-        uint256 gotA;
-        uint256 debtPortion;
-        uint256 origDebtPerAlm;
-        {
-            IAzothConfig.PoolEntry memory pool = s.config.getPool(poolId);
-            IAzothALM alm = IAzothALM(pool.engine);
-            IAzothCDP cdp = IAzothCDP(pool.lending);
+        IAzothConfig.PoolEntry memory pool = s.config.getPool(poolId);
+        IAzothVault vault = IAzothVault(pool.vault);
 
-            cdp.unlockCollateral(msg.sender, almToRemove);
+        uint256 volatileOut = vault.reduceFor(msg.sender, sharesToRemove, minVolatileOut);
 
-            IERC20(address(alm)).forceApprove(address(alm), almToRemove);
-            uint256 gotB;
-            (gotA, gotB) = alm.removeLiquidity(almToRemove, 0, 0, address(this));
+        if (volatileOut > 0) IERC20(pool.volatile).safeTransfer(msg.sender, volatileOut);
 
-            origDebtPerAlm = stake.stableDebt * 1e18 / stake.almHeld;
-            debtPortion = stake.stableDebt * almToRemove / stake.almHeld;
-            if (debtPortion > 0 && gotB >= debtPortion) {
-                IERC20(pool.stable).forceApprove(address(cdp), debtPortion);
-                cdp.settleDebt(msg.sender, debtPortion);
-            } else if (debtPortion > 0) {
-                IERC20(pool.stable).forceApprove(address(cdp), gotB);
-                cdp.settleDebt(msg.sender, gotB);
-                debtPortion = gotB;
-            }
-
-            if (gotA < minVolatileOut) revert SlippageVolatile();
-            if (gotA > 0) IERC20(pool.volatile).safeTransfer(msg.sender, gotA);
-            uint256 remainingStable = gotB - debtPortion;
-            if (remainingStable > 0) IERC20(pool.stable).safeTransfer(msg.sender, remainingStable);
-        }
-
-        uint256 volReduction = stake.depositedVolatile * almToRemove / stake.almHeld;
+        uint256 volReduction = stake.depositedVolatile * sharesToRemove / stake.vaultShares;
         stake.depositedVolatile -= volReduction;
-        stake.stableDebt -= debtPortion;
-        stake.almHeld -= almToRemove;
+        stake.vaultShares -= sharesToRemove;
         poolTotalDepositsVolatile[poolId] -= volReduction;
 
-        if (stake.almHeld > 0 && stake.stableDebt > 0) {
-            if (stake.stableDebt * 1e18 / stake.almHeld > origDebtPerAlm) revert DebtRatioWorsened();
-        }
-
-        emit IAzothHub.PositionReduced(msg.sender, poolId, almToRemove, gotA, debtPortion, stake.almHeld, stake.stableDebt);
+        emit IAzothHub.PositionReduced(msg.sender, poolId, sharesToRemove, volatileOut, 0, stake.vaultShares, 0);
     }
 
     // ─── topUp ─────────────────────────────────────────────────────────
@@ -204,26 +127,23 @@ library HubActions {
         external
     {
         IAzothHub.Stake storage stake = stakes[msg.sender][poolId];
-        if (stake.almHeld == 0) revert NoPosition();
+        if (stake.vaultShares == 0) revert NoPosition();
         if (amountA == 0 && amountB == 0) revert ZeroAmounts();
 
         IAzothConfig.PoolEntry memory pool = s.config.getPool(poolId);
-        IERC20 volatile_ = IERC20(pool.volatile);
-        IERC20 stable_ = IERC20(pool.stable);
-        IAzothCDP cdp = IAzothCDP(pool.lending);
+        IAzothVault vault = IAzothVault(pool.vault);
 
-        // Pull tokens from user
-        if (amountA > 0) volatile_.safeTransferFrom(msg.sender, address(this), amountA);
-        if (amountB > 0) stable_.safeTransferFrom(msg.sender, address(this), amountB);
+        // Pull tokens from user and transfer to vault
+        if (amountA > 0) {
+            IERC20(pool.volatile).safeTransferFrom(msg.sender, address(vault), amountA);
+        }
+        if (amountB > 0) {
+            IERC20(pool.stable).safeTransferFrom(msg.sender, address(vault), amountB);
+        }
 
-        // Approve CDP and boost collateral (CDP adds liquidity internally)
-        volatile_.forceApprove(address(cdp), amountA);
-        stable_.forceApprove(address(cdp), amountB);
-        uint256 almMinted = cdp.boostCollateral(msg.sender, amountA, amountB);
+        vault.topUpFor(msg.sender, amountA, amountB);
 
-        stake.almHeld += almMinted;
-
-        emit IAzothHub.CollateralBoosted(msg.sender, poolId, amountA, amountB, almMinted);
+        emit IAzothHub.CollateralBoosted(msg.sender, poolId, amountA, amountB, 0);
     }
 
     // ─── payDown ───────────────────────────────────────────────────────
@@ -232,26 +152,17 @@ library HubActions {
         external
     {
         IAzothHub.Stake storage stake = stakes[msg.sender][poolId];
-        if (stake.stableDebt == 0) revert NoDebt();
+        if (stake.vaultShares == 0) revert NoPosition();
         if (stableAmount == 0) revert ZeroAmount();
 
         IAzothConfig.PoolEntry memory pool = s.config.getPool(poolId);
-        IERC20 stable_ = IERC20(pool.stable);
-        IAzothCDP cdp = IAzothCDP(pool.lending);
+        IAzothVault vault = IAzothVault(pool.vault);
 
-        // Cap at outstanding debt
-        if (stableAmount > stake.stableDebt) stableAmount = stake.stableDebt;
+        // Pull stable from user and transfer to vault
+        IERC20(pool.stable).safeTransferFrom(msg.sender, address(vault), stableAmount);
+        vault.payDownFor(msg.sender, stableAmount);
 
-        // Pull stable from user
-        stable_.safeTransferFrom(msg.sender, address(this), stableAmount);
-
-        // Settle debt with CDP
-        stable_.forceApprove(address(cdp), stableAmount);
-        cdp.settleDebt(msg.sender, stableAmount);
-
-        stake.stableDebt -= stableAmount;
-
-        emit IAzothHub.DebtReduced(msg.sender, poolId, stableAmount, stake.stableDebt);
+        emit IAzothHub.DebtReduced(msg.sender, poolId, stableAmount, 0);
     }
 
     // ─── liquidate ─────────────────────────────────────────────────────
@@ -264,33 +175,23 @@ library HubActions {
         uint256 repayAmount
     ) external {
         IAzothConfig.PoolEntry memory pool = s.config.getPool(poolId);
-        IERC20 stable_ = IERC20(pool.stable);
-        IAzothCDP cdp = IAzothCDP(pool.lending);
+        IAzothVault vault = IAzothVault(pool.vault);
 
-        // Pull stable from liquidator — measure actual received for fee-on-transfer safety
-        uint256 hubBalBefore = stable_.balanceOf(address(this));
-        stable_.safeTransferFrom(msg.sender, address(this), repayAmount);
-        uint256 received = stable_.balanceOf(address(this)) - hubBalBefore;
+        // Pull stable from liquidator and transfer to vault
+        IERC20(pool.stable).safeTransferFrom(msg.sender, address(vault), repayAmount);
 
-        // Approve CDP and seize using actual received amount
-        stable_.forceApprove(address(cdp), received);
-        uint256 almTaken = cdp.seize(user, received);
+        // Cache total collateral BEFORE liquidation decrements it
+        uint256 preSeizeCollateral = vault.totalCollateralALM();
+        uint256 almSeized = vault.liquidateFor(user, msg.sender, repayAmount);
 
-        // Compute actual repay consumed by CDP (may be capped internally)
-        uint256 actualRepay = received - (stable_.balanceOf(address(this)) - hubBalBefore);
-
-        // Refund unconsumed stable to liquidator
-        uint256 unconsumed = stable_.balanceOf(address(this)) - hubBalBefore;
-        if (unconsumed > 0) stable_.safeTransfer(msg.sender, unconsumed);
-
-        // Sync Hub stake with CDP state post-liquidation (Finding #2)
+        // Update user's stake to reflect seized collateral
         IAzothHub.Stake storage stake = stakes[user][poolId];
-        stake.almHeld = almTaken > stake.almHeld ? 0 : stake.almHeld - almTaken;
-        stake.stableDebt -= (stake.stableDebt > actualRepay ? actualRepay : stake.stableDebt);
+        if (stake.vaultShares > 0) {
+            // Reduce shares proportionally (vault handles the actual collateral)
+            uint256 sharesToBurn = preSeizeCollateral > 0 ? stake.vaultShares * almSeized / preSeizeCollateral : 0;
+            stake.vaultShares -= sharesToBurn > stake.vaultShares ? stake.vaultShares : sharesToBurn;
+        }
 
-        // Transfer seized ALM to liquidator
-        IERC20(address(IAzothALM(pool.engine))).safeTransfer(msg.sender, almTaken);
-
-        emit IAzothHub.LiquidationTriggered(user, poolId, msg.sender, actualRepay, almTaken);
+        emit IAzothHub.LiquidationTriggered(user, poolId, msg.sender, repayAmount, almSeized);
     }
 }

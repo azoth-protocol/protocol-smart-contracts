@@ -7,6 +7,7 @@ interface IAzothConfig {
         address lending;
         address engineViewer;
         address lendingViewer;
+        address vault;
         address uniPool;
         address volatile;
         address stable;
@@ -62,6 +63,8 @@ interface IAzothConfig {
     function setPoolRanges(bytes32 pid, int24 wide, int24 base, int24 limit) external;
     function setPoolWideWeight(bytes32 pid, uint24 v) external;
     function setPoolFeeds(bytes32 pid, address fVol, address fStab) external;
+    function setPoolVault(bytes32 pid, address v) external;
+    function setPoolViewers(bytes32 pid, address ev, address lv) external;
     function setKeeper(address k, bool v) external;
     function setSwapRouter(address r, bool v) external;
 
@@ -74,6 +77,7 @@ interface IAzothConfig {
         address lending;
         address engineViewer;
         address lendingViewer;
+        address vault;
         address feedVolatile;
         address feedStable;
         int24 wideRangeTicks;

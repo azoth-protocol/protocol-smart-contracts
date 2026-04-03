@@ -4,8 +4,7 @@ pragma solidity ^0.8.26;
 interface IAzothHub {
     struct Stake {
         uint256 depositedVolatile;
-        uint256 almHeld;
-        uint256 stableDebt;
+        uint256 vaultShares;
         uint48 openedAt;
     }
 
@@ -26,7 +25,7 @@ interface IAzothHub {
     function payDown(bytes32 poolId, uint256 stableAmount) external;
     function liquidate(bytes32 poolId, address user, uint256 repayAmount) external;
 
-    function stakes(address user, bytes32 poolId) external view returns (uint256 depositedVolatile, uint256 almHeld, uint256 stableDebt, uint48 openedAt);
+    function stakes(address user, bytes32 poolId) external view returns (uint256 depositedVolatile, uint256 vaultShares, uint48 openedAt);
     function poolTotalDepositsVolatile(bytes32 poolId) external view returns (uint256);
     function poolUserCount(bytes32 poolId) external view returns (uint256);
 }

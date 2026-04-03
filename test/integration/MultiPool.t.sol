@@ -18,6 +18,7 @@ contract MultiPoolTest is AzothTestBase {
                 lending: address(0xbeef),
                 engineViewer: address(0),
                 lendingViewer: address(0),
+                vault: address(0),
                 feedVolatile: FEED_ETH_USD,
                 feedStable: FEED_USDC_USD,
                 wideRangeTicks: WIDE_RANGE_TICKS,

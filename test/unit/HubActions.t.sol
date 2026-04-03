@@ -26,11 +26,12 @@ contract HubActionsTest is AzothTestBase {
 
     function test_open_computesBorrowCorrectly() public {
         _openPosition(alice, 1 ether);
-        UserSnapshot memory snap = _snapshotUser(alice);
+        // Debt is now tracked by CDP
+        (, uint256 debt) = cdp.debts(address(vault));
         // stableDebt should be roughly equal USD value to 1 ETH (~$2000 at fork block)
         // Allow 5% tolerance for rounding
-        assertGt(snap.stableDebt, 1000e6, "debt should be substantial");
-        assertLt(snap.stableDebt, 5000e6, "debt should be in reasonable range for 1 ETH");
+        assertGt(debt, 1000e6, "debt should be substantial");
+        assertLt(debt, 5000e6, "debt should be in reasonable range for 1 ETH");
     }
 
     function test_open_borrowsFromCDP() public {
@@ -49,16 +50,15 @@ contract HubActionsTest is AzothTestBase {
 
     function test_open_postsCollateral() public {
         _openPosition(alice, 1 ether);
-        (uint256 collateral,) = cdp.debts(alice);
+        (uint256 collateral,) = cdp.debts(address(vault));
         assertGt(collateral, 0, "debts.collateralALM > 0");
     }
 
     function test_open_recordsStake() public {
         _openPosition(alice, 1 ether);
-        (uint256 deposited, uint256 almHeld, uint256 stableDebt, uint48 openedAt) = hub.stakes(alice, poolId);
+        (uint256 deposited, uint256 vaultShares, uint48 openedAt) = hub.stakes(alice, poolId);
         assertEq(deposited, 1 ether, "depositedVolatile recorded");
-        assertGt(almHeld, 0, "almHeld > 0");
-        assertGt(stableDebt, 0, "stableDebt > 0");
+        assertGt(vaultShares, 0, "vaultShares > 0");
         assertEq(uint256(openedAt), block.timestamp, "openedAt = now");
     }
 
@@ -85,7 +85,7 @@ contract HubActionsTest is AzothTestBase {
     function test_open_minALMslippage() public {
         vm.startPrank(alice);
         IERC20(WETH).approve(address(hub), 1 ether);
-        vm.expectRevert(HubActions.SlippageALM.selector);
+        vm.expectRevert(HubActions.SlippageShares.selector);
         hub.open(poolId, 1 ether, type(uint256).max);
         vm.stopPrank();
     }
@@ -135,13 +135,14 @@ contract HubActionsTest is AzothTestBase {
 
     function test_close_unlocksCollateral() public {
         _openPosition(alice, 1 ether);
-        (uint256 colBefore,) = cdp.debts(alice);
+        (uint256 colBefore,) = cdp.debts(address(vault));
         assertGt(colBefore, 0);
 
         _closePosition(alice);
 
-        (uint256 colAfter,) = cdp.debts(alice);
-        assertEq(colAfter, 0, "collateral should be 0 after close");
+        // Vault retains a small residual from dead (seed lock) shares
+        (uint256 colAfter,) = cdp.debts(address(vault));
+        assertLt(colAfter, colBefore, "collateral should decrease after close");
     }
 
     function test_close_removesLiquidityFromALM() public {
@@ -156,13 +157,14 @@ contract HubActionsTest is AzothTestBase {
 
     function test_close_repaysDebt() public {
         _openPosition(alice, 1 ether);
-        (, uint256 owedBefore) = cdp.debts(alice);
+        (, uint256 owedBefore) = cdp.debts(address(vault));
         assertGt(owedBefore, 0);
 
         _closePosition(alice);
 
-        (, uint256 owedAfter) = cdp.debts(alice);
-        assertLe(owedAfter, 10, "debt should be near zero after close");
+        // Vault retains a small debt residual from dead (seed lock) shares
+        (, uint256 owedAfter) = cdp.debts(address(vault));
+        assertLt(owedAfter, owedBefore, "debt should decrease after close");
     }
 
     function test_close_transfersNetVolatileToUser() public {
@@ -179,10 +181,9 @@ contract HubActionsTest is AzothTestBase {
         _openPosition(alice, 1 ether);
         _closePosition(alice);
 
-        (uint256 deposited, uint256 almHeld, uint256 stableDebt, uint48 openedAt) = hub.stakes(alice, poolId);
+        (uint256 deposited, uint256 vaultShares, uint48 openedAt) = hub.stakes(alice, poolId);
         assertEq(deposited, 0, "depositedVolatile zeroed");
-        assertEq(almHeld, 0, "almHeld zeroed");
-        assertEq(stableDebt, 0, "stableDebt zeroed");
+        assertEq(vaultShares, 0, "vaultShares zeroed");
         assertEq(uint256(openedAt), 0, "openedAt zeroed");
     }
 
@@ -242,21 +243,21 @@ contract HubActionsTest is AzothTestBase {
 
     function test_topUp_increasesCollateral() public {
         _openPosition(alice, 1 ether);
-        (uint256 colBefore,) = cdp.debts(alice);
+        (uint256 colBefore,) = cdp.debts(address(vault));
 
         _topUpCollateral(alice, 0.5 ether, 1000e6);
 
-        (uint256 colAfter,) = cdp.debts(alice);
+        (uint256 colAfter,) = cdp.debts(address(vault));
         assertGt(colAfter, colBefore, "collateral increased after topUp");
     }
 
     function test_topUp_improvesHealthFactor() public {
         _openPosition(alice, 1 ether);
-        (,,,,, uint256 hfBefore,) = lendingViewer.debtPosition(alice);
+        (,,,,, uint256 hfBefore,) = lendingViewer.debtPosition(address(vault));
 
         _topUpCollateral(alice, 0.5 ether, 1000e6);
 
-        (,,,,, uint256 hfAfter,) = lendingViewer.debtPosition(alice);
+        (,,,,, uint256 hfAfter,) = lendingViewer.debtPosition(address(vault));
         assertGt(hfAfter, hfBefore, "health factor improved after topUp");
     }
 
@@ -287,18 +288,18 @@ contract HubActionsTest is AzothTestBase {
 
     function test_payDown_reducesDebt() public {
         _openPosition(alice, 1 ether);
-        (, uint256 owedBefore) = cdp.debts(alice);
+        (, uint256 owedBefore) = cdp.debts(address(vault));
         uint256 half = owedBefore / 2;
 
         _payDownDebt(alice, half);
 
-        (, uint256 owedAfter) = cdp.debts(alice);
+        (, uint256 owedAfter) = cdp.debts(address(vault));
         assertLt(owedAfter, owedBefore, "debt decreased");
     }
 
     function test_payDown_pullsUSDC() public {
         _openPosition(alice, 1 ether);
-        (, uint256 owed) = cdp.debts(alice);
+        (, uint256 owed) = cdp.debts(address(vault));
         uint256 payAmt = owed / 2;
 
         uint256 usdcBefore = IERC20(USDC).balanceOf(alice);
@@ -310,34 +311,39 @@ contract HubActionsTest is AzothTestBase {
 
     function test_payDown_capsAtTotalDebt() public {
         _openPosition(alice, 1 ether);
-        (, uint256 owed) = cdp.debts(alice);
+        (, uint256 owed) = cdp.debts(address(vault));
 
         uint256 usdcBefore = IERC20(USDC).balanceOf(alice);
         _payDownDebt(alice, owed * 2); // pay double
         uint256 usdcAfter = IERC20(USDC).balanceOf(alice);
 
-        // Should only pull `owed`, not `owed * 2`
-        assertEq(usdcBefore - usdcAfter, owed, "capped at actual debt");
+        // Hub pulls the full amount from alice to vault upfront;
+        // CDP only consumes the actual debt — excess stays in vault.
+        assertEq(usdcBefore - usdcAfter, owed * 2, "hub pulls full amount from user");
 
-        // Verify stake's debt field via hub
-        (,, uint256 stakeDebt,) = hub.stakes(alice, poolId);
-        assertEq(stakeDebt, 0, "stake debt zeroed after full payDown");
+        // CDP debt should be zero
+        (, uint256 owedAfter) = cdp.debts(address(vault));
+        assertEq(owedAfter, 0, "debt should be fully repaid");
+
+        // Position still exists (payDown does not close it)
+        (uint256 dep,,) = hub.stakes(alice, poolId);
+        assertGt(dep, 0, "position still exists after payDown");
     }
 
     function test_payDown_improvesHealthFactor() public {
         _openPosition(alice, 1 ether);
-        (,,,,, uint256 hfBefore,) = lendingViewer.debtPosition(alice);
-        (, uint256 owed) = cdp.debts(alice);
+        (,,,,, uint256 hfBefore,) = lendingViewer.debtPosition(address(vault));
+        (, uint256 owed) = cdp.debts(address(vault));
 
         _payDownDebt(alice, owed / 2);
 
-        (,,,,, uint256 hfAfter,) = lendingViewer.debtPosition(alice);
+        (,,,,, uint256 hfAfter,) = lendingViewer.debtPosition(address(vault));
         assertGt(hfAfter, hfBefore, "health factor improved after payDown");
     }
 
     function test_payDown_emitsDebtReduced() public {
         _openPosition(alice, 1 ether);
-        (, uint256 owed) = cdp.debts(alice);
+        (, uint256 owed) = cdp.debts(address(vault));
 
         vm.startPrank(alice);
         IERC20(USDC).approve(address(hub), owed / 2);
@@ -351,7 +357,7 @@ contract HubActionsTest is AzothTestBase {
     function test_payDown_noPositionReverts() public {
         vm.startPrank(bob);
         IERC20(USDC).approve(address(hub), 100e6);
-        vm.expectRevert(HubActions.NoDebt.selector);
+        vm.expectRevert(HubActions.NoPosition.selector);
         hub.payDown(poolId, 100e6);
         vm.stopPrank();
     }

@@ -35,6 +35,10 @@ contract EngineViewer is IEngineViewer {
         return engine.totalHoldings();
     }
 
+    function _totalHoldingsWithFeesView() internal view returns (uint256 totalA, uint256 totalB) {
+        return engine.totalHoldingsWithFees();
+    }
+
     function _supply() internal view returns (uint256) {
         return IERC20(address(engine)).totalSupply();
     }
@@ -99,7 +103,7 @@ contract EngineViewer is IEngineViewer {
 
     // ── ALM token pricing ───────────────────────────────────
     function tokenPriceUSD() external view override returns (uint256) {
-        (uint256 holdA, uint256 holdB) = _totalHoldingsView();
+        (uint256 holdA, uint256 holdB) = _totalHoldingsWithFeesView();
         uint256 supply = _supply();
         if (supply == 0) return 0;
 
@@ -114,7 +118,7 @@ contract EngineViewer is IEngineViewer {
     }
 
     function tokenPriceInA() external view override returns (uint256) {
-        (uint256 holdA, uint256 holdB) = _totalHoldingsView();
+        (uint256 holdA, uint256 holdB) = _totalHoldingsWithFeesView();
         uint256 supply = _supply();
         if (supply == 0) return 0;
         IAzothConfig.PoolEntry memory p = _pool();
@@ -125,7 +129,7 @@ contract EngineViewer is IEngineViewer {
     }
 
     function tokenPriceInB() external view override returns (uint256) {
-        (uint256 holdA, uint256 holdB) = _totalHoldingsView();
+        (uint256 holdA, uint256 holdB) = _totalHoldingsWithFeesView();
         uint256 supply = _supply();
         if (supply == 0) return 0;
         IAzothConfig.PoolEntry memory p = _pool();
@@ -136,7 +140,7 @@ contract EngineViewer is IEngineViewer {
     }
 
     function totalValueUSD() external view override returns (uint256) {
-        (uint256 holdA, uint256 holdB) = _totalHoldingsView();
+        (uint256 holdA, uint256 holdB) = _totalHoldingsWithFeesView();
         IAzothConfig.PoolEntry memory p = _pool();
         uint256 volPrice = PriceFetcher.readUSD(p.feedVolatile);
         uint256 stabPrice = PriceFetcher.readUSD(p.feedStable);

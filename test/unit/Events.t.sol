@@ -122,7 +122,7 @@ contract EventsTest is AzothTestBase {
         IERC20(WETH).approve(address(hub), 1 ether);
 
         vm.expectEmit(true, true, false, false, address(alm));
-        emit IAzothALM.LiquidityAdded(address(hub), address(hub), 0, 0, 0);
+        emit IAzothALM.LiquidityAdded(address(vault), address(vault), 0, 0, 0);
         hub.open(poolId, 1 ether, 0);
         vm.stopPrank();
     }
@@ -133,7 +133,7 @@ contract EventsTest is AzothTestBase {
         // Close removes liquidity
         vm.startPrank(alice);
         vm.expectEmit(true, true, false, false, address(alm));
-        emit IAzothALM.LiquidityRemoved(address(hub), address(hub), 0, 0, 0);
+        emit IAzothALM.LiquidityRemoved(address(vault), address(vault), 0, 0, 0);
         hub.close(poolId, 0);
         vm.stopPrank();
     }
@@ -169,7 +169,7 @@ contract EventsTest is AzothTestBase {
         vm.expectEmit(false, false, false, false, address(alm));
         emit IAzothALM.EmergencyExit(0, 0);
 
-        vm.prank(keeper);
+        vm.prank(deployer);
         alm.emergencyExitPool();
     }
 
@@ -213,7 +213,7 @@ contract EventsTest is AzothTestBase {
         IERC20(WETH).approve(address(hub), 1 ether);
 
         vm.expectEmit(true, false, false, false, address(cdp));
-        emit IAzothCDP.DebtOpened(alice, 0);
+        emit IAzothCDP.DebtOpened(address(vault), 0);
         hub.open(poolId, 1 ether, 0);
         vm.stopPrank();
     }
@@ -223,7 +223,7 @@ contract EventsTest is AzothTestBase {
         IERC20(WETH).approve(address(hub), 1 ether);
 
         vm.expectEmit(true, false, false, false, address(cdp));
-        emit IAzothCDP.CollateralLocked(alice, 0, 0);
+        emit IAzothCDP.CollateralLocked(address(vault), 0, 0);
         hub.open(poolId, 1 ether, 0);
         vm.stopPrank();
     }
@@ -231,13 +231,13 @@ contract EventsTest is AzothTestBase {
     function test_event_DebtSettled() public {
         _openPosition(alice, 1 ether);
 
-        (,, uint256 debt,) = hub.stakes(alice, poolId);
+        (, uint256 debt) = cdp.debts(address(vault));
 
         vm.startPrank(alice);
         IERC20(USDC).approve(address(hub), debt / 2);
 
         vm.expectEmit(true, false, false, false, address(cdp));
-        emit IAzothCDP.DebtSettled(alice, 0, 0);
+        emit IAzothCDP.DebtSettled(address(vault), 0, 0);
         hub.payDown(poolId, debt / 2);
         vm.stopPrank();
     }
@@ -247,7 +247,7 @@ contract EventsTest is AzothTestBase {
 
         vm.startPrank(alice);
         vm.expectEmit(true, false, false, false, address(cdp));
-        emit IAzothCDP.CollateralUnlocked(alice, 0, 0);
+        emit IAzothCDP.CollateralUnlocked(address(vault), 0, 0);
         hub.close(poolId, 0);
         vm.stopPrank();
     }
@@ -259,8 +259,9 @@ contract EventsTest is AzothTestBase {
         IERC20(WETH).approve(address(hub), 0.5 ether);
         IERC20(USDC).approve(address(hub), 1000e6);
 
+        // Vault's topUpFor calls cdp.lockCollateral, which emits CollateralLocked
         vm.expectEmit(true, false, false, false, address(cdp));
-        emit IAzothCDP.CollateralBoosted(alice, 0, 0, 0);
+        emit IAzothCDP.CollateralLocked(address(vault), 0, 0);
         hub.topUp(poolId, 0.5 ether, 1000e6);
         vm.stopPrank();
     }
@@ -285,13 +286,13 @@ contract EventsTest is AzothTestBase {
         // Crash price and oracle to make alice liquidatable
         _crashPriceAndOracle(500 ether, 50_000_000); // $500 ETH
 
-        (,, uint256 debt,) = hub.stakes(alice, poolId);
+        (, uint256 debt) = cdp.debts(address(vault));
 
         vm.startPrank(eve);
         IERC20(USDC).approve(address(hub), debt / 2);
 
         vm.expectEmit(true, true, false, false, address(cdp));
-        emit IAzothCDP.PositionSeized(alice, address(hub), 0, 0, 0, 0);
+        emit IAzothCDP.PositionSeized(address(vault), address(vault), 0, 0, 0, 0);
         hub.liquidate(poolId, alice, debt / 2);
         vm.stopPrank();
     }
@@ -336,7 +337,7 @@ contract EventsTest is AzothTestBase {
     function test_event_DebtReduced() public {
         _openPosition(alice, 1 ether);
 
-        (,, uint256 debt,) = hub.stakes(alice, poolId);
+        (, uint256 debt) = cdp.debts(address(vault));
 
         vm.startPrank(alice);
         IERC20(USDC).approve(address(hub), debt / 2);
@@ -352,7 +353,7 @@ contract EventsTest is AzothTestBase {
 
         _crashPriceAndOracle(500 ether, 50_000_000);
 
-        (,, uint256 debt,) = hub.stakes(alice, poolId);
+        (, uint256 debt) = cdp.debts(address(vault));
 
         vm.startPrank(eve);
         IERC20(USDC).approve(address(hub), debt / 2);
@@ -367,13 +368,13 @@ contract EventsTest is AzothTestBase {
         _openPosition(alice, 2 ether);
 
         // Pay down half the debt so the debt ratio check passes after reduce
-        (,, uint256 debt,) = hub.stakes(alice, poolId);
+        (, uint256 debt) = cdp.debts(address(vault));
         vm.startPrank(alice);
         IERC20(USDC).approve(address(hub), debt / 2);
         hub.payDown(poolId, debt / 2);
         vm.stopPrank();
 
-        (, uint256 almHeld,,) = hub.stakes(alice, poolId);
+        (, uint256 almHeld,) = hub.stakes(alice, poolId);
         uint256 removeAmount = almHeld / 4; // Remove 25%
 
         vm.expectEmit(true, true, false, false, address(hub));

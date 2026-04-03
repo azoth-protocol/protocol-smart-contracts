@@ -94,9 +94,9 @@ contract AzothHub is Initializable, UUPSUpgradeable, ReentrancyGuardUpgradeable,
 
     // ─── Read ──────────────────────────────────────────────────────
 
-    function stakes(address user, bytes32 poolId) external view override returns (uint256, uint256, uint256, uint48) {
+    function stakes(address user, bytes32 poolId) external view override returns (uint256, uint256, uint48) {
         Stake storage s = _stakes[user][poolId];
-        return (s.depositedVolatile, s.almHeld, s.stableDebt, s.openedAt);
+        return (s.depositedVolatile, s.vaultShares, s.openedAt);
     }
 
     // ─── Pause ─────────────────────────────────────────────────────

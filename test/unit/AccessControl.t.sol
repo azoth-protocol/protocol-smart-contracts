@@ -108,8 +108,13 @@ contract AccessControlTest is AzothTestBase {
         vm.expectRevert(AzothALM.NotGuardian.selector);
         alm.emergencyExitPool();
 
-        // Keeper should succeed (onlyGuardian allows hub or keeper)
+        // Keeper should revert (onlyGuardian allows only treasury)
         vm.prank(keeper);
+        vm.expectRevert(AzothALM.NotGuardian.selector);
+        alm.emergencyExitPool();
+
+        // Treasury (deployer) should succeed
+        vm.prank(deployer);
         alm.emergencyExitPool();
     }
 
@@ -298,6 +303,7 @@ contract AccessControlTest is AzothTestBase {
                 lending: address(0xdead),
                 engineViewer: address(0),
                 lendingViewer: address(0),
+                vault: address(0),
                 feedVolatile: FEED_ETH_USD,
                 feedStable: FEED_USDC_USD,
                 wideRangeTicks: WIDE_RANGE_TICKS,

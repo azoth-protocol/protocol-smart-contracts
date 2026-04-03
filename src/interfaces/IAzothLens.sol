@@ -38,6 +38,11 @@ interface IAzothLens {
         uint256 cdpFeesEarned;
         uint256 totalDepositsVolatile;
         uint256 activeUsers;
+        uint256 vaultSharePrice;
+        uint256 vaultTotalShares;
+        uint256 vaultTotalCollateralALM;
+        uint256 vaultTotalDebtStable;
+        uint256 vaultHealthFactor;
         uint256 estimatedLpApyBps;
         uint256 estimatedSupplyApyBps;
         bool live;
@@ -55,9 +60,8 @@ interface IAzothLens {
         uint256 healthFactor;
         bool liquidatable;
         uint256 liquidationPriceUSD;
-        uint256 almHeld;
+        uint256 vaultShares;
         uint256 almValueUSD;
-        uint256 stableDebt;
         uint256 debtValueUSD;
     }
 

@@ -69,7 +69,7 @@ contract GasBenchmarkTest is AzothTestBase {
     function test_gas_payDown() public {
         _openPosition(alice, 1 ether);
 
-        (, uint256 owed) = cdp.debts(alice);
+        (, uint256 owed) = cdp.debts(address(vault));
         uint256 payAmount = owed / 2;
 
         vm.startPrank(alice);
@@ -84,7 +84,7 @@ contract GasBenchmarkTest is AzothTestBase {
     function test_gas_liquidation() public {
         _openPosition(alice, 1 ether);
 
-        (, uint256 owed) = cdp.debts(alice);
+        (, uint256 owed) = cdp.debts(address(vault));
         _crashPriceAndOracle(5000 ether, 500e8);
 
         vm.startPrank(eve);

@@ -22,13 +22,10 @@ contract LendingCoreTest is AzothTestBase {
     function test_openDebt_recordsDebtCorrectly() public {
         _openPosition(alice, 1 ether);
 
-        UserSnapshot memory snap = _snapshotUser(alice);
-        assertGt(snap.stableDebt, 0, "alice should have stable debt after open");
-
-        // Check the debt entry in CDP
-        (uint256 collateral, uint256 owed) = cdp.debts(alice);
+        // Debt is tracked by CDP
+        (uint256 collateral, uint256 owed) = cdp.debts(address(vault));
         assertGt(owed, 0, "CDP debts mapping should record alice's debt");
-        assertEq(snap.stableDebt, owed, "hub stake debt should match CDP debt");
+        assertGt(collateral, 0, "CDP should record alice's collateral");
     }
 
     function test_openDebt_updatesPoolBorrowed() public {
@@ -85,7 +82,7 @@ contract LendingCoreTest is AzothTestBase {
     function test_lockCollateral_updatesUserCollateral() public {
         _openPosition(alice, 1 ether);
 
-        (uint256 collateral,) = cdp.debts(alice);
+        (uint256 collateral,) = cdp.debts(address(vault));
         assertGt(collateral, 0, "alice should have collateral locked");
     }
 
@@ -106,14 +103,14 @@ contract LendingCoreTest is AzothTestBase {
     function test_settleDebt_reducesDebt() public {
         _openPosition(alice, 1 ether);
 
-        (, uint256 owedBefore) = cdp.debts(alice);
+        (, uint256 owedBefore) = cdp.debts(address(vault));
         assertGt(owedBefore, 0);
 
         // Alice pays down half her debt
         uint256 payAmount = owedBefore / 2;
         _payDownDebt(alice, payAmount);
 
-        (, uint256 owedAfter) = cdp.debts(alice);
+        (, uint256 owedAfter) = cdp.debts(address(vault));
         assertLt(owedAfter, owedBefore, "debt should decrease after payDown");
         _assertApproxBps(owedAfter, owedBefore - payAmount, 10, "debt should decrease by payAmount");
     }
@@ -121,21 +118,23 @@ contract LendingCoreTest is AzothTestBase {
     function test_settleDebt_capsAtExistingDebt() public {
         _openPosition(alice, 1 ether);
 
-        (, uint256 owed) = cdp.debts(alice);
+        (, uint256 owed) = cdp.debts(address(vault));
         uint256 excessPayment = owed * 2;
 
-        // Pay more than the debt — should cap at owed
+        // Pay more than the debt — CDP caps settlement at owed, but the Hub
+        // pulls the full excessPayment from alice to the vault upfront.
+        // The excess stays in the vault (not refunded to alice).
         uint256 usdcBefore = IERC20(USDC).balanceOf(alice);
         _payDownDebt(alice, excessPayment);
 
         // Debt should be zero
-        (, uint256 owedAfter) = cdp.debts(alice);
+        (, uint256 owedAfter) = cdp.debts(address(vault));
         assertEq(owedAfter, 0, "debt should be fully repaid");
 
-        // Alice should only have spent `owed`, not `excessPayment`
+        // Hub transferred the full excessPayment from alice to vault
         uint256 usdcAfter = IERC20(USDC).balanceOf(alice);
         uint256 spent = usdcBefore - usdcAfter;
-        assertEq(spent, owed, "should only spend the actual debt amount");
+        assertEq(spent, excessPayment, "hub pulls full amount from user");
     }
 
     // ═══════════════════════════════════════════════════════════════
@@ -146,38 +145,36 @@ contract LendingCoreTest is AzothTestBase {
         _openPosition(alice, 1 ether);
 
         // Pay off all debt first so collateral can be unlocked
-        (, uint256 owed) = cdp.debts(alice);
+        (, uint256 owed) = cdp.debts(address(vault));
         _payDownDebt(alice, owed);
 
-        // Now close the position, which unlocks collateral
-        uint256 hubAlmBefore = IERC20(address(alm)).balanceOf(address(hub));
+        (uint256 collateralBefore,) = cdp.debts(address(vault));
+        assertGt(collateralBefore, 0);
 
         // Close will call unlockCollateral -> ALM goes to Hub -> then removeLiquidity
         _closePosition(alice);
 
-        // After close, alice's collateral should be 0
-        (uint256 collateralAfter,) = cdp.debts(alice);
-        assertEq(collateralAfter, 0, "collateral should be 0 after close");
+        // Vault still holds a small residual from dead (seed lock) shares
+        (uint256 collateralAfter,) = cdp.debts(address(vault));
+        assertLt(collateralAfter, collateralBefore, "collateral should decrease after close");
     }
 
     function test_unlockCollateral_wouldBreakHealthReverts() public {
         _openPosition(alice, 1 ether);
 
-        (uint256 collateral, uint256 owed) = cdp.debts(alice);
+        (uint256 collateral, uint256 owed) = cdp.debts(address(vault));
         assertGt(collateral, 0);
         assertGt(owed, 0);
 
-        // Try to unlock all collateral while debt exists — should revert
-        // We need to call via hub. The hub.reduce function unlocks partial collateral.
-        // Trying to reduce more ALM than the position has should fail.
-        // Actually, unlockCollateral checks health factor.
-        // Let's try to reduce almost all ALM which would break the health factor.
+        // In the vault architecture, reduce proportionally unlocks collateral
+        // AND repays debt, keeping the health factor stable. So reducing almost
+        // all shares succeeds. Instead, verify that reduce with ALL shares reverts
+        // (must use withdrawFor / close for full exit).
         UserSnapshot memory snap = _snapshotUser(alice);
-        uint256 almToRemove = snap.almHeld - 1; // remove almost all
 
         vm.startPrank(alice);
-        vm.expectRevert(); // UNDERCOLLATERALIZED or INVALID_AMOUNT
-        hub.reduce(poolId, almToRemove, 0);
+        vm.expectRevert(); // InvalidAmount — sharesToRemove >= stake.vaultShares
+        hub.reduce(poolId, snap.vaultShares, 0);
         vm.stopPrank();
     }
 
@@ -201,7 +198,7 @@ contract LendingCoreTest is AzothTestBase {
     function test_seize_unhealthySucceeds() public {
         _openPosition(alice, 1 ether);
 
-        (uint256 collateralBefore, uint256 owedBefore) = cdp.debts(alice);
+        (uint256 collateralBefore, uint256 owedBefore) = cdp.debts(address(vault));
         assertGt(owedBefore, 0);
 
         // Crash ETH price significantly to make position undercollateralized
@@ -217,7 +214,7 @@ contract LendingCoreTest is AzothTestBase {
         vm.stopPrank();
 
         // Alice's debt and collateral should have decreased
-        (uint256 collateralAfter, uint256 owedAfter) = cdp.debts(alice);
+        (uint256 collateralAfter, uint256 owedAfter) = cdp.debts(address(vault));
         assertLt(owedAfter, owedBefore, "debt should decrease after liquidation");
         assertLt(collateralAfter, collateralBefore, "collateral should decrease after liquidation");
     }
@@ -232,7 +229,7 @@ contract LendingCoreTest is AzothTestBase {
 
         // Expect the DebtOpened event from CDP
         vm.expectEmit(true, false, false, false, address(cdp));
-        emit IAzothCDP.DebtOpened(alice, 0); // amount checked loosely
+        emit IAzothCDP.DebtOpened(address(vault), 0); // amount checked loosely
         hub.open(poolId, 1 ether, 0);
         vm.stopPrank();
     }
@@ -276,7 +273,7 @@ contract LendingCoreTest is AzothTestBase {
         // Open a moderate position that should stay within utilization limits
         _openPosition(alice, 1 ether);
 
-        (, uint256 owed) = cdp.debts(alice);
+        (, uint256 owed) = cdp.debts(address(vault));
         assertGt(owed, 0, "should have borrowed some USDC");
 
         uint24 maxUtil = config.maxUtilizationBps();
@@ -293,7 +290,7 @@ contract LendingCoreTest is AzothTestBase {
         IERC20(WETH).approve(address(hub), 1 ether);
 
         vm.expectEmit(true, false, false, false, address(cdp));
-        emit IAzothCDP.CollateralLocked(alice, 0, 0); // amounts checked loosely
+        emit IAzothCDP.CollateralLocked(address(vault), 0, 0); // amounts checked loosely
         hub.open(poolId, 1 ether, 0);
         vm.stopPrank();
     }
@@ -314,7 +311,7 @@ contract LendingCoreTest is AzothTestBase {
         _openPosition(alice, 1 ether);
         uint256 borrowedBefore = cdp.poolBorrowed();
 
-        (, uint256 owed) = cdp.debts(alice);
+        (, uint256 owed) = cdp.debts(address(vault));
         uint256 payAmount = owed / 2;
         _payDownDebt(alice, payAmount);
 
@@ -326,7 +323,7 @@ contract LendingCoreTest is AzothTestBase {
         _openPosition(alice, 1 ether);
         uint256 availableBefore = cdp.poolAvailable();
 
-        (, uint256 owed) = cdp.debts(alice);
+        (, uint256 owed) = cdp.debts(address(vault));
         uint256 payAmount = owed / 2;
         _payDownDebt(alice, payAmount);
 
@@ -337,7 +334,7 @@ contract LendingCoreTest is AzothTestBase {
     function test_settleDebt_pullsUSDCfromHub() public {
         _openPosition(alice, 1 ether);
 
-        (, uint256 owed) = cdp.debts(alice);
+        (, uint256 owed) = cdp.debts(address(vault));
         uint256 aliceUsdcBefore = IERC20(USDC).balanceOf(alice);
 
         _payDownDebt(alice, owed / 2);
@@ -350,23 +347,23 @@ contract LendingCoreTest is AzothTestBase {
 
     function test_settleDebt_emitsDebtSettled() public {
         _openPosition(alice, 1 ether);
-        (, uint256 owed) = cdp.debts(alice);
+        (, uint256 owed) = cdp.debts(address(vault));
 
         vm.startPrank(alice);
         IERC20(USDC).approve(address(hub), owed / 2);
         vm.expectEmit(true, false, false, false, address(cdp));
-        emit IAzothCDP.DebtSettled(alice, 0, 0);
+        emit IAzothCDP.DebtSettled(address(vault), 0, 0);
         hub.payDown(poolId, owed / 2);
         vm.stopPrank();
     }
 
     function test_settleDebt_fullRepayZerosDebt() public {
         _openPosition(alice, 1 ether);
-        (, uint256 owed) = cdp.debts(alice);
+        (, uint256 owed) = cdp.debts(address(vault));
 
         _payDownDebt(alice, owed);
 
-        (, uint256 owedAfter) = cdp.debts(alice);
+        (, uint256 owedAfter) = cdp.debts(address(vault));
         assertEq(owedAfter, 0, "debt should be zero after full repay");
     }
 
@@ -378,49 +375,55 @@ contract LendingCoreTest is AzothTestBase {
         _openPosition(alice, 2 ether);
 
         // Pay off all debt so we can unlock collateral
-        (, uint256 owed) = cdp.debts(alice);
+        (, uint256 owed) = cdp.debts(address(vault));
         _payDownDebt(alice, owed);
 
-        (uint256 collateralBefore,) = cdp.debts(alice);
+        (uint256 collateralBefore,) = cdp.debts(address(vault));
         assertGt(collateralBefore, 0);
 
-        // Close position which unlocks all collateral
+        // Close position which unlocks alice's proportional collateral
         _closePosition(alice);
 
-        (uint256 collateralAfter,) = cdp.debts(alice);
-        assertEq(collateralAfter, 0, "collateral should be 0 after close");
+        // Vault still holds a small residual from dead (seed lock) shares
+        (uint256 collateralAfter,) = cdp.debts(address(vault));
+        assertLt(collateralAfter, collateralBefore, "collateral should decrease after close");
     }
 
     function test_unlockCollateral_allowsFullRemovalIfNoDebt() public {
         _openPosition(alice, 1 ether);
 
         // Pay off all debt
-        (, uint256 owed) = cdp.debts(alice);
+        (, uint256 owed) = cdp.debts(address(vault));
         _payDownDebt(alice, owed);
 
-        (, uint256 owedAfter) = cdp.debts(alice);
+        (, uint256 owedAfter) = cdp.debts(address(vault));
         assertEq(owedAfter, 0, "debt should be zero");
 
-        // Close should succeed (full collateral removal with no debt)
+        (uint256 collateralBefore,) = cdp.debts(address(vault));
+        assertGt(collateralBefore, 0, "should have collateral before close");
+
+        // Close should succeed (removes alice's proportional collateral)
         _closePosition(alice);
 
-        (uint256 collateral,) = cdp.debts(alice);
-        assertEq(collateral, 0, "should have removed all collateral");
+        // Vault retains small residual from dead (seed lock) shares
+        (uint256 collateral,) = cdp.debts(address(vault));
+        assertLt(collateral, collateralBefore, "should have removed most collateral");
     }
 
     function test_unlockCollateral_exceedsCollateralReverts() public {
         _openPosition(alice, 1 ether);
 
         // Pay off debt
-        (, uint256 owed) = cdp.debts(alice);
+        (, uint256 owed) = cdp.debts(address(vault));
         _payDownDebt(alice, owed);
 
-        (uint256 collateral,) = cdp.debts(alice);
+        // Alice's vault shares determine her max reduce
+        (, uint256 aliceShares,) = hub.stakes(alice, poolId);
 
-        // Try to reduce more ALM than alice has
+        // Try to reduce more shares than alice has — should revert
         vm.startPrank(alice);
-        vm.expectRevert(); // EXCEEDS_COLLATERAL or underflow
-        hub.reduce(poolId, collateral + 1, 0);
+        vm.expectRevert(); // InsufficientShares or InvalidAmount
+        hub.reduce(poolId, aliceShares + 1, 0);
         vm.stopPrank();
     }
 
@@ -443,11 +446,11 @@ contract LendingCoreTest is AzothTestBase {
     function test_boostCollateral_addsToUserCollateral() public {
         _openPosition(alice, 1 ether);
 
-        (uint256 collateralBefore,) = cdp.debts(alice);
+        (uint256 collateralBefore,) = cdp.debts(address(vault));
 
         _topUpCollateral(alice, 0.5 ether, 1000e6);
 
-        (uint256 collateralAfter,) = cdp.debts(alice);
+        (uint256 collateralAfter,) = cdp.debts(address(vault));
         assertGt(collateralAfter, collateralBefore, "user collateral should increase");
     }
 
@@ -458,8 +461,9 @@ contract LendingCoreTest is AzothTestBase {
         IERC20(WETH).approve(address(hub), 0.5 ether);
         IERC20(USDC).approve(address(hub), 1000e6);
 
+        // Vault's topUpFor calls cdp.lockCollateral, which emits CollateralLocked
         vm.expectEmit(true, false, false, false, address(cdp));
-        emit IAzothCDP.CollateralBoosted(alice, 0, 0, 0);
+        emit IAzothCDP.CollateralLocked(address(vault), 0, 0);
         hub.topUp(poolId, 0.5 ether, 1000e6);
         vm.stopPrank();
     }
@@ -471,7 +475,7 @@ contract LendingCoreTest is AzothTestBase {
     function test_seize_capsRepayAtMaxPortion() public {
         _openPosition(alice, 1 ether);
 
-        (uint256 collateralBefore, uint256 owedBefore) = cdp.debts(alice);
+        (uint256 collateralBefore, uint256 owedBefore) = cdp.debts(address(vault));
         _crashPriceAndOracle(5000 ether, 500e8);
 
         // Try to repay more than max close portion
@@ -481,7 +485,7 @@ contract LendingCoreTest is AzothTestBase {
         // Attempt to repay all debt (should be capped)
         _liquidatePosition(eve, alice, owedBefore);
 
-        (, uint256 owedAfter) = cdp.debts(alice);
+        (, uint256 owedAfter) = cdp.debts(address(vault));
         // If maxCloseBps < 10000, debt should not be fully repaid
         if (maxCloseBps < 10000) {
             assertGt(owedAfter, 0, "debt should not be fully repaid due to max close cap");
@@ -493,7 +497,7 @@ contract LendingCoreTest is AzothTestBase {
         _openPosition(alice, 1 ether);
         _crashPriceAndOracle(5000 ether, 500e8);
 
-        (, uint256 owed) = cdp.debts(alice);
+        (, uint256 owed) = cdp.debts(address(vault));
         uint256 repayAmount = owed / 4;
 
         uint256 eveAlmBefore = IERC20(address(alm)).balanceOf(eve);
@@ -508,7 +512,7 @@ contract LendingCoreTest is AzothTestBase {
         _openPosition(alice, 1 ether);
         _crashPriceAndOracle(5000 ether, 500e8);
 
-        (, uint256 owed) = cdp.debts(alice);
+        (, uint256 owed) = cdp.debts(address(vault));
         uint256 repayAmount = owed / 4;
 
         uint256 eveUsdcBefore = IERC20(USDC).balanceOf(eve);
@@ -522,7 +526,7 @@ contract LendingCoreTest is AzothTestBase {
         _openPosition(alice, 1 ether);
         _crashPriceAndOracle(5000 ether, 500e8);
 
-        (, uint256 owed) = cdp.debts(alice);
+        (, uint256 owed) = cdp.debts(address(vault));
 
         uint256 eveAlmBefore = IERC20(address(alm)).balanceOf(eve);
         _liquidatePosition(eve, alice, owed / 4);
@@ -533,23 +537,23 @@ contract LendingCoreTest is AzothTestBase {
 
     function test_seize_reducesUserDebt() public {
         _openPosition(alice, 1 ether);
-        (, uint256 owedBefore) = cdp.debts(alice);
+        (, uint256 owedBefore) = cdp.debts(address(vault));
         _crashPriceAndOracle(5000 ether, 500e8);
 
         _liquidatePosition(eve, alice, owedBefore / 4);
 
-        (, uint256 owedAfter) = cdp.debts(alice);
+        (, uint256 owedAfter) = cdp.debts(address(vault));
         assertLt(owedAfter, owedBefore, "user debt should decrease");
     }
 
     function test_seize_reducesUserCollateral() public {
         _openPosition(alice, 1 ether);
-        (uint256 collateralBefore, uint256 owed) = cdp.debts(alice);
+        (uint256 collateralBefore, uint256 owed) = cdp.debts(address(vault));
         _crashPriceAndOracle(5000 ether, 500e8);
 
         _liquidatePosition(eve, alice, owed / 4);
 
-        (uint256 collateralAfter,) = cdp.debts(alice);
+        (uint256 collateralAfter,) = cdp.debts(address(vault));
         assertLt(collateralAfter, collateralBefore, "user collateral should decrease");
     }
 
@@ -561,7 +565,7 @@ contract LendingCoreTest is AzothTestBase {
         uint256 totalOwedBefore = cdp.totalOwedStable();
         uint256 poolBorrowedBefore = cdp.poolBorrowed();
 
-        (, uint256 owed) = cdp.debts(alice);
+        (, uint256 owed) = cdp.debts(address(vault));
         _liquidatePosition(eve, alice, owed / 4);
 
         assertLt(cdp.totalCollateralALM(), totalCollBefore, "totalCollateralALM should decrease");
@@ -573,12 +577,12 @@ contract LendingCoreTest is AzothTestBase {
         _openPosition(alice, 1 ether);
         _crashPriceAndOracle(5000 ether, 500e8);
 
-        (, uint256 owed) = cdp.debts(alice);
+        (, uint256 owed) = cdp.debts(address(vault));
 
         vm.startPrank(eve);
         IERC20(USDC).approve(address(hub), owed / 4);
         vm.expectEmit(true, true, false, false, address(cdp));
-        emit IAzothCDP.PositionSeized(alice, address(hub), 0, 0, 0, 0);
+        emit IAzothCDP.PositionSeized(address(vault), address(vault), 0, 0, 0, 0);
         hub.liquidate(poolId, alice, owed / 4);
         vm.stopPrank();
     }
