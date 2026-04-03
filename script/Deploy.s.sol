@@ -1,237 +1,187 @@
-// SPDX-License-Identifier: UNLICENSED
-pragma solidity 0.8.26;
+// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.26;
 
 import "forge-std/Script.sol";
 import { ERC1967Proxy } from "@openzeppelin/contracts/proxy/ERC1967/ERC1967Proxy.sol";
-import { Pythia } from "../src/oracle/Pythia.sol";
-import { Transmuter } from "../src/alm/Transmuter.sol";
-import { Arcanum } from "../src/cdp/Arcanum.sol";
-import { Athanor } from "../src/vault/Athanor.sol";
-import { Quintessence } from "../src/router/Quintessence.sol";
-import { AzothLens } from "../src/lens/AzothLens.sol";
 import { IERC20 } from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 
-/// @title Deploy — Full Azoth protocol deployment on Arbitrum One
-/// @notice Deploys all 5 contracts behind UUPS proxies for the WETH/USDC 0.05% pool.
-///
-/// Usage:
-///   source .env
-///
-///   # Dry run (simulation):
-///   forge script script/Deploy.s.sol --rpc-url $ARB_RPC_URL --private-key $OWNER_PKEY
-///
-///   # Broadcast + verify:
-///   forge script script/Deploy.s.sol --rpc-url $ARB_RPC_URL --private-key $OWNER_PKEY \
-///       --broadcast --verify --etherscan-api-key $ARBISCAN_API_KEY
+import { AzothConfig } from "../src/core/registry/AzothConfig.sol";
+import { IAzothConfig } from "../src/interfaces/IAzothConfig.sol";
+import { AzothALM } from "../src/core/engine/AzothALM.sol";
+import { AzothCDP } from "../src/core/lending/AzothCDP.sol";
+import { AzothHub } from "../src/core/hub/AzothHub.sol";
+import { AzothVault } from "../src/core/vault/AzothVault.sol";
+import { EngineViewer } from "../src/core/engine/EngineViewer.sol";
+import { LendingViewer } from "../src/core/lending/LendingViewer.sol";
+import { HubViewer } from "../src/core/hub/HubViewer.sol";
+import { AzothLens } from "../src/periphery/AzothLens.sol";
+
 contract Deploy is Script {
-    // ─── Arbitrum Mainnet Addresses ────────────────────────────
-    address constant POOL = 0xC6962004f452bE9203591991D15f6b388e09E8D0; // WETH/USDC 0.05%
+    // ─── Arbitrum mainnet addresses ──────────────────────────────
+    address constant UNI_POOL = 0xC6962004f452bE9203591991D15f6b388e09E8D0; // WETH/USDC 0.05%
     address constant WETH = 0x82aF49447D8a07e3bd95BD0d56f35241523fBab1;
     address constant USDC = 0xaf88d065e77c8cC2239327C5EDb3A432268e5831;
-    address constant ETH_USD_FEED = 0xe4dF63Bf89fD868A899F2422B030709FD79Be921; // Chainlink SVR
-    address constant USDC_USD_FEED = 0xe4c892BE702F8e0771122CCaAA0E50BF9639e2Fd; // Chainlink SVR
-    address constant SWAP_ROUTER = 0x68b3465833fb72A70ecDF485E0e4C7bD8665Fc45; // Uniswap SwapRouter02
+    address constant FEED_ETH = 0xe4dF63Bf89fD868A899F2422B030709FD79Be921;
+    address constant FEED_USDC = 0xe4c892BE702F8e0771122CCaAA0E50BF9639e2Fd;
+    address constant SWAP_ROUTER = 0x68b3465833fb72A70ecDF485E0e4C7bD8665Fc45;
+    address constant OWNER = 0x87417D0e2EEE919985C0E94903804a5f11Ab81eA;
 
-    // ─── Transmuter (ALM) Config ──────────────────────────────
-    int24 constant BASE_LOWER_THRESHOLD = 4310; // -35% below current tick
-    int24 constant BASE_UPPER_THRESHOLD = 3000; // +35% above current tick
-    int24 constant WIDE_LOWER_THRESHOLD = 6930; // -50% below current tick
-    int24 constant WIDE_UPPER_THRESHOLD = 4050; // +50% above current tick
-    int24 constant LIMIT_LOWER_THRESHOLD = 1130; // ~12% below current tick
-    int24 constant LIMIT_UPPER_THRESHOLD = 1130; // ~12% above current tick
-    uint24 constant WIDE_RANGE_WEIGHT = 100_000; // 10% of liquidity to wide range
-    uint24 constant CDP_FEE_SHARE = 100_000; // 10% of USDC fees → CDP suppliers
-    uint32 constant REBALANCE_PERIOD = 3600; // 1 hour minimum between rebalances
-    int24 constant MAX_TWAP_DEVIATION = 50; // 0.5% max spot-vs-TWAP deviation
-    uint32 constant TWAP_DURATION = 60; // 1 minute TWAP lookback
+    // ─── Range config (tickSpacing = 10 for 0.05% pool) ──────────
+    int24 constant WIDE_RANGE = 5310;
+    int24 constant BASE_RANGE = 2630;
+    int24 constant LIMIT_RANGE = 490;
+    uint24 constant WIDE_WEIGHT = 1000; // 10% to wide, 90% to base, rest to limit
 
-    // ─── Arcanum (CDP) Config ─────────────────────────────────
-    uint256 constant LIQUIDATION_CR = 1.05e18; // 130% minimum CR
-    uint8 constant STABLE_DECIMALS = 6; // USDC
+    // ─── Seed amounts (small — deployer key is throwaway) ────────
+    uint256 constant SEED_USDC = 2e6; // 10 USDC
+    uint256 constant SEED_WETH = 0.0002 ether; // 0.001 WETH
 
     function run() external {
-        uint256 deployerPk = vm.envUint("OWNER_PKEY");
-        address owner = vm.addr(deployerPk);
-        address keeper = owner; // owner acts as keeper initially — update later via setKeeper()
+        uint256 pk = uint256(vm.envBytes32("PRIVATE_KEY"));
+        address deployer = vm.addr(pk);
 
-        console.log("Deployer / Owner:", owner);
-        console.log("Chain ID:", block.chainid);
+        console.log("Deployer:", deployer);
+        console.log("WETH balance:", IERC20(WETH).balanceOf(deployer));
+        console.log("USDC balance:", IERC20(USDC).balanceOf(deployer));
 
-        vm.startBroadcast(deployerPk);
+        vm.startBroadcast(pk);
 
-        // ═══════════════════════════════════════════════════════
-        //  1. PYTHIA (Oracle)
-        // ═══════════════════════════════════════════════════════
-        Pythia pythiaImpl = new Pythia();
-        Pythia pythia = Pythia(address(new ERC1967Proxy(address(pythiaImpl), abi.encodeCall(Pythia.initialize, (owner)))));
-        pythia.setOracle(WETH, ETH_USD_FEED, 86400 * 2, 18);
-        pythia.setOracle(USDC, USDC_USD_FEED, 86400 * 2, STABLE_DECIMALS);
+        AzothConfig config;
+        AzothHub hub;
+        bytes32 poolId = keccak256(abi.encodePacked(UNI_POOL));
+        AzothALM alm;
+        AzothCDP cdp;
 
-        console.log("Pythia impl:", address(pythiaImpl));
-        console.log("Pythia proxy:", address(pythia));
+        {
+            // 1. Deploy AzothConfig (proxy)
+            AzothConfig configImpl = new AzothConfig();
+            config = AzothConfig(address(new ERC1967Proxy(address(configImpl), abi.encodeCall(AzothConfig.initialize, (deployer)))));
+            console.log("AzothConfig:", address(config));
 
-        // ═══════════════════════════════════════════════════════
-        //  2. TRANSMUTER (ALM)
-        // ═══════════════════════════════════════════════════════
-        Transmuter transmuterImpl = new Transmuter();
-        Transmuter transmuter = Transmuter(
-            address(
-                new ERC1967Proxy(
-                    address(transmuterImpl),
-                    abi.encodeCall(
-                        Transmuter.initialize,
-                        (
-                            POOL,
-                            owner,
-                            keeper,
-                            BASE_LOWER_THRESHOLD,
-                            BASE_UPPER_THRESHOLD,
-                            WIDE_LOWER_THRESHOLD,
-                            WIDE_UPPER_THRESHOLD,
-                            LIMIT_LOWER_THRESHOLD,
-                            LIMIT_UPPER_THRESHOLD,
-                            WIDE_RANGE_WEIGHT,
-                            CDP_FEE_SHARE,
-                            REBALANCE_PERIOD,
-                            MAX_TWAP_DEVIATION,
-                            TWAP_DURATION,
-                            type(uint256).max // no supply cap
-                        )
-                    )
+            // 2. Deploy AzothHub (proxy)
+            AzothHub hubImpl = new AzothHub();
+            hub = AzothHub(address(new ERC1967Proxy(address(hubImpl), abi.encodeCall(AzothHub.initialize, (address(config))))));
+            console.log("AzothHub:", address(hub));
+        }
+
+        {
+            // 3. Pre-compute ALM & CDP proxy addresses
+            // nonce+0: registerPool tx, nonce+1: ALM impl, nonce+2: ALM proxy,
+            // nonce+3: CDP impl, nonce+4: CDP proxy
+            uint64 nonce = vm.getNonce(deployer);
+            address predictedAlm = vm.computeCreateAddress(deployer, nonce + 2);
+            address predictedCdp = vm.computeCreateAddress(deployer, nonce + 4);
+
+            // 4. Register pool
+            config.registerPool(
+                IAzothConfig.RegisterPoolParams({
+                    uniPool: UNI_POOL,
+                    volatile: WETH,
+                    stable: USDC,
+                    engine: predictedAlm,
+                    lending: predictedCdp,
+                    engineViewer: address(0),
+                    lendingViewer: address(0),
+                    vault: address(0),
+                    feedVolatile: FEED_ETH,
+                    feedStable: FEED_USDC,
+                    wideRangeTicks: WIDE_RANGE,
+                    baseRangeTicks: BASE_RANGE,
+                    limitRangeTicks: LIMIT_RANGE,
+                    wideWeightBps: WIDE_WEIGHT
+                })
+            );
+
+            // 5. Deploy AzothALM (proxy)
+            AzothALM almImpl = new AzothALM();
+            alm = AzothALM(
+                address(new ERC1967Proxy(address(almImpl), abi.encodeCall(AzothALM.initialize, (address(config), poolId, "Azoth ALM WETH/USDC", "azALM"))))
+            );
+            require(address(alm) == predictedAlm, "ALM address mismatch");
+            console.log("AzothALM:", address(alm));
+
+            // 6. Deploy AzothCDP (proxy)
+            AzothCDP cdpImpl = new AzothCDP();
+            cdp = AzothCDP(
+                address(new ERC1967Proxy(address(cdpImpl), abi.encodeCall(AzothCDP.initialize, (address(config), poolId, USDC, "Azoth CDP USDC", "azCDP"))))
+            );
+            require(address(cdp) == predictedCdp, "CDP address mismatch");
+            console.log("AzothCDP:", address(cdp));
+
+            // 7. Deploy AzothVault (proxy)
+            AzothVault vaultImpl = new AzothVault();
+            AzothVault vault = AzothVault(
+                address(
+                    new ERC1967Proxy(address(vaultImpl), abi.encodeCall(AzothVault.initialize, (address(config), poolId, "Azoth Vault WETH/USDC", "azVault")))
                 )
-            )
-        );
+            );
+            console.log("AzothVault:", address(vault));
 
-        console.log("Transmuter impl:", address(transmuterImpl));
-        console.log("Transmuter proxy:", address(transmuter));
+            // Set vault in config
+            config.setPoolVault(poolId, address(vault));
+        }
 
-        // ═══════════════════════════════════════════════════════
-        //  3. ARCANUM (CDP / Lending Pool)
-        // ═══════════════════════════════════════════════════════
-        Arcanum arcanumImpl = new Arcanum();
-        Arcanum arcanum = Arcanum(
-            address(
-                new ERC1967Proxy(
-                    address(arcanumImpl),
-                    abi.encodeCall(Arcanum.initialize, (USDC, address(transmuter), address(pythia), STABLE_DECIMALS, LIQUIDATION_CR, owner))
-                )
-            )
-        );
+        {
+            // 8. Deploy viewers
+            EngineViewer engineViewer = new EngineViewer(address(alm), UNI_POOL, address(config), poolId);
+            LendingViewer lendingViewer = new LendingViewer(address(cdp), address(config), poolId);
+            HubViewer hubViewer = new HubViewer(address(hub), address(config));
+            AzothLens lens = new AzothLens(address(config), address(hubViewer));
 
-        console.log("Arcanum impl:", address(arcanumImpl));
-        console.log("Arcanum proxy:", address(arcanum));
+            console.log("EngineViewer:", address(engineViewer));
+            console.log("LendingViewer:", address(lendingViewer));
+            console.log("HubViewer:", address(hubViewer));
+            console.log("AzothLens:", address(lens));
 
-        // ═══════════════════════════════════════════════════════
-        //  4. ATHANOR (ERC-4626 Vault)
-        // ═══════════════════════════════════════════════════════
-        Athanor athanorImpl = new Athanor();
-        Athanor athanor = Athanor(
-            address(
-                new ERC1967Proxy(
-                    address(athanorImpl),
-                    abi.encodeCall(
-                        Athanor.initialize, (WETH, USDC, address(transmuter), address(arcanum), address(pythia), STABLE_DECIMALS, SWAP_ROUTER, owner)
-                    )
-                )
-            )
-        );
+            // Set viewers in config (needed by Lens)
+            config.setPoolViewers(poolId, address(engineViewer), address(lendingViewer));
+        }
 
-        console.log("Athanor impl:", address(athanorImpl));
-        console.log("Athanor proxy:", address(athanor));
+        // 9. Configure registry — OWNER is the permanent admin/treasury/keeper
+        config.setHub(address(hub));
+        config.setTreasury(OWNER);
+        config.setKeeper(OWNER, true);
+        config.setSwapRouter(SWAP_ROUTER, true);
 
-        // ═══════════════════════════════════════════════════════
-        //  5. QUINTESSENCE (Router)
-        // ═══════════════════════════════════════════════════════
-        Quintessence quintessenceImpl = new Quintessence();
-        Quintessence quintessence = Quintessence(address(new ERC1967Proxy(address(quintessenceImpl), abi.encodeCall(Quintessence.initialize, (owner)))));
+        // 10. Seed CDP with USDC (shares go to OWNER)
+        IERC20(USDC).approve(address(cdp), SEED_USDC);
+        cdp.deposit(SEED_USDC, OWNER);
+        console.log("Seeded CDP to OWNER");
 
-        console.log("Quintessence impl:", address(quintessenceImpl));
-        console.log("Quintessence proxy:", address(quintessence));
+        // 11. Seed vault position (must be called by deployer, position under deployer)
+        IERC20(WETH).approve(address(hub), SEED_WETH);
+        hub.open(poolId, SEED_WETH, 0);
+        console.log("Deposited WETH via Hub (deployer seeds initial position)");
 
-        // ═══════════════════════════════════════════════════════
-        //  6. WIRE CONTRACTS TOGETHER
-        // ═══════════════════════════════════════════════════════
+        // 12. Transfer admin roles from deployer to OWNER
+        if (deployer != OWNER) {
+            bytes32 adminRole = config.ADMIN_ROLE();
+            bytes32 defaultAdmin = config.DEFAULT_ADMIN_ROLE();
 
-        // Transmuter: authorize vault and set CDP for fee forwarding
-        transmuter.setVault(address(athanor));
-        transmuter.setCDP(address(arcanum));
+            // Grant OWNER roles on Config
+            config.grantRole(adminRole, OWNER);
+            config.grantRole(defaultAdmin, OWNER);
+            // Grant OWNER roles on Hub
+            hub.grantRole(hub.ADMIN_ROLE(), OWNER);
+            hub.grantRole(hub.DEFAULT_ADMIN_ROLE(), OWNER);
 
-        // Arcanum: authorize vault as borrower
-        arcanum.setAuthorizedBorrower(address(athanor), true);
+            // Revoke deployer roles
+            config.revokeRole(adminRole, deployer);
+            hub.revokeRole(hub.ADMIN_ROLE(), deployer);
+            config.renounceRole(defaultAdmin, deployer);
+            hub.renounceRole(hub.DEFAULT_ADMIN_ROLE(), deployer);
 
-        // Router: register the vault as pool 0
-        uint256 poolId = quintessence.registerPool(address(athanor));
-
-        console.log("Pool registered with ID:", poolId);
-
-        // ═══════════════════════════════════════════════════════
-        //  7. AZOTH LENS (Read-Only Aggregator)
-        // ═══════════════════════════════════════════════════════
-        AzothLens lens = new AzothLens(address(quintessence));
-
-        console.log("AzothLens:", address(lens));
-
-        // ═══════════════════════════════════════════════════════
-        //  8. SEED: Supply 30 USDC to CDP + Deposit 0.007 WETH into Vault
-        // ═══════════════════════════════════════════════════════
-
-        // Arcanum needs volatile asset set for dual-fee tracking
-        arcanum.setVolatileAsset(WETH);
-
-        // Supply 30 USDC to CDP so the vault can borrow
-        uint256 seedSupply = 30e6; // 30 USDC
-        IERC20(USDC).approve(address(arcanum), seedSupply);
-        arcanum.supply(seedSupply);
-        console.log("Seeded CDP with 30 USDC");
-
-        // Deposit 0.007 WETH into the vault
-        uint256 seedDeposit = 0.007 ether; // 0.007 WETH
-        IERC20(WETH).approve(address(athanor), seedDeposit);
-        athanor.deposit(seedDeposit, owner);
-        console.log("Deposited 0.007 WETH into vault");
+            console.log("Admin roles transferred to OWNER");
+        }
 
         vm.stopBroadcast();
 
-        // ═══════════════════════════════════════════════════════
-        //  DEPLOYMENT SUMMARY
-        // ═══════════════════════════════════════════════════════
         console.log("");
-        console.log("=== DEPLOYMENT COMPLETE ===");
-        console.log("");
-        console.log("| Contract       | Proxy                                      | Implementation                             |");
-        console.log("|----------------|--------------------------------------------|--------------------------------------------|");
-        _logRow("Pythia", address(pythia), address(pythiaImpl));
-        _logRow("Transmuter", address(transmuter), address(transmuterImpl));
-        _logRow("Arcanum", address(arcanum), address(arcanumImpl));
-        _logRow("Athanor", address(athanor), address(athanorImpl));
-        _logRow("Quintessence", address(quintessence), address(quintessenceImpl));
-        console.log("");
-        console.log("AzothLens (no proxy):", address(lens));
-        console.log("");
-        console.log("Pool: WETH/USDC 0.05% |", POOL);
-        console.log("Owner:", owner);
-        console.log("Keeper:", keeper);
-        console.log("");
-        console.log("POST-DEPLOY CHECKLIST:");
-        console.log("  1. Fund CDP: call arcanum.supply(amount) with USDC to enable borrowing");
-        console.log("  2. Set keeper: call transmuter.setKeeper(keeperAddress) if different from owner");
-        console.log("  3. Test deposit: deposit a small amount of WETH via the router");
-    }
-
-    function _logRow(string memory name, address proxy, address impl) internal pure {
-        console.log(string.concat("| ", _pad(name, 14), " | ", vm.toString(proxy), " | ", vm.toString(impl), " |"));
-    }
-
-    function _pad(string memory s, uint256 len) internal pure returns (string memory) {
-        bytes memory b = bytes(s);
-        if (b.length >= len) return s;
-        bytes memory padded = new bytes(len);
-        for (uint256 i; i < b.length; i++) {
-            padded[i] = b[i];
-        }
-        for (uint256 i = b.length; i < len; i++) {
-            padded[i] = " ";
-        }
-        return string(padded);
+        console.log("=== Deployment Complete ===");
+        console.log("OWNER:", OWNER);
+        console.log("Pool ID:", vm.toString(poolId));
     }
 }
+
+// source .env && forge script script/Deploy.s.sol:Deploy --rpc-url $ARB_RPC_URL --private-key $PRIVATE_KEY -vv
+// source .env && forge script script/Deploy.s.sol:Deploy --rpc-url $ARB_RPC_URL --private-key $PRIVATE_KEY --broadcast --slow --verify --etherscan-api-key $ARBISCAN_API_KEY -vv
