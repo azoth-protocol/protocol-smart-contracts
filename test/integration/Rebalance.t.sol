@@ -5,7 +5,7 @@ import { IERC20 } from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import { AzothTestBase } from "../AzothTestBase.sol";
 import { IEngineViewer } from "../../src/interfaces/IEngineViewer.sol";
 import { AzothALM } from "../../src/core/engine/AzothALM.sol";
-import { EngineRebalancer } from "../../src/core/engine/libs/EngineRebalancer.sol";
+import { AzothALMLib } from "../../src/core/engine/libs/AzothALMLib.sol";
 
 contract RebalanceTest is AzothTestBase {
     // ─── Helpers ─────────────────────────────────────────────────────
@@ -132,7 +132,7 @@ contract RebalanceTest is AzothTestBase {
 
         // Should revert due to cooldown (we did not warp forward)
         vm.prank(keeper);
-        vm.expectRevert(EngineRebalancer.CooldownActive.selector);
+        vm.expectRevert(AzothALMLib.CooldownActive.selector);
         alm.executeRebalance();
     }
 

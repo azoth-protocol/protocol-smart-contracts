@@ -3,7 +3,7 @@ pragma solidity ^0.8.26;
 
 import { IERC20 } from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import { AzothTestBase } from "../AzothTestBase.sol";
-import { EngineRebalancer } from "../../src/core/engine/libs/EngineRebalancer.sol";
+import { AzothALMLib } from "../../src/core/engine/libs/AzothALMLib.sol";
 import { AzothALM } from "../../src/core/engine/AzothALM.sol";
 import { AzothCDP } from "../../src/core/lending/AzothCDP.sol";
 import { IAzothConfig } from "../../src/interfaces/IAzothConfig.sol";

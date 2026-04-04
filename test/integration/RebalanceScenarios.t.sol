@@ -3,7 +3,7 @@ pragma solidity ^0.8.26;
 
 import { IERC20 } from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import "../AzothTestBase.sol";
-import { EngineRebalancer } from "../../src/core/engine/libs/EngineRebalancer.sol";
+import { AzothALMLib } from "../../src/core/engine/libs/AzothALMLib.sol";
 import { IEngineViewer } from "../../src/interfaces/IEngineViewer.sol";
 import { IAzothLens } from "../../src/interfaces/IAzothLens.sol";
 import { AzothLens } from "../../src/periphery/AzothLens.sol";
@@ -51,7 +51,7 @@ contract RebalanceScenariosTest is AzothTestBase {
     }
 
     /// @dev Build a SwapInstruction for swapping via the Uniswap SwapRouter.
-    function _buildSwapInstruction(bool sellA, uint256 sellAmount) internal view returns (EngineRebalancer.SwapInstruction memory ix) {
+    function _buildSwapInstruction(bool sellA, uint256 sellAmount) internal view returns (AzothALMLib.SwapInstruction memory ix) {
         address tokenIn = sellA ? WETH : USDC;
         address tokenOut = sellA ? USDC : WETH;
 
@@ -66,7 +66,7 @@ contract RebalanceScenariosTest is AzothTestBase {
             uint160(0)
         );
 
-        ix = EngineRebalancer.SwapInstruction({ sellA: sellA, sellAmount: sellAmount, router: SWAP_ROUTER, routerPayload: routerPayload, minReceived: 0 });
+        ix = AzothALMLib.SwapInstruction({ sellA: sellA, sellAmount: sellAmount, router: SWAP_ROUTER, routerPayload: routerPayload, minReceived: 0 });
     }
 
     /// @dev Vault share price in USD (6 dec) = sharePrice (WETH per share, WAD) * ethPrice (WAD) / 1e18 / 1e12
@@ -156,7 +156,7 @@ contract RebalanceScenariosTest is AzothTestBase {
         vm.warp(block.timestamp + 3662);
 
         // 4. Execute active rebalance — sell USDC (after pump, ALM has more USDC)
-        EngineRebalancer.SwapInstruction memory ix = _buildSwapInstruction(
+        AzothALMLib.SwapInstruction memory ix = _buildSwapInstruction(
             false, // sellB (sell USDC)
             100e6 // 100 USDC
         );
@@ -262,7 +262,7 @@ contract RebalanceScenariosTest is AzothTestBase {
         vm.warp(block.timestamp + 3662);
 
         // 4. Active rebalance — sell USDC for WETH
-        EngineRebalancer.SwapInstruction memory ix = _buildSwapInstruction(false, 1000e6);
+        AzothALMLib.SwapInstruction memory ix = _buildSwapInstruction(false, 1000e6);
 
         vm.prank(keeper);
         alm.executeSwapRebalance(ix);

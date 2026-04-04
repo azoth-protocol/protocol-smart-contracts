@@ -8,7 +8,7 @@ import { IAzothALM } from "../../interfaces/IAzothALM.sol";
 import { IEngineViewer } from "../../interfaces/IEngineViewer.sol";
 import { PriceFetcher } from "../../libraries/PriceFetcher.sol";
 import { TokenMath } from "../../libraries/TokenMath.sol";
-import { EngineRanges } from "./libs/EngineRanges.sol";
+import { AzothALMLib } from "./libs/AzothALMLib.sol";
 import { FullMath } from "@uniswap/v3-core/contracts/libraries/FullMath.sol";
 
 /// @title EngineViewer — All ALM read functions (not proxied, cheaply redeployable)
@@ -66,7 +66,7 @@ contract EngineViewer is IEngineViewer {
         bytes32 key = keccak256(abi.encodePacked(address(engine), lower, upper));
         (uint128 liquidity,,,,) = uniPool.positions(key);
         if (liquidity == 0) return (0, 0);
-        return EngineRanges.positionTokens(uniPool, lower, upper, liquidity, roundUp);
+        return AzothALMLib.positionTokens(uniPool, lower, upper, liquidity, roundUp);
     }
 
     // ── Position info ───────────────────────────────────────
@@ -159,9 +159,9 @@ contract EngineViewer is IEngineViewer {
     function grossPendingFees() external view override returns (uint128 feeA, uint128 feeB) {
         (int24 wL, int24 wU, int24 bL, int24 bU, int24 lL, int24 lU) =
             (engine.wLower(), engine.wUpper(), engine.bLower(), engine.bUpper(), engine.lLower(), engine.lUpper());
-        (uint128 a1, uint128 b1) = EngineRanges.pendingFees(uniPool, address(engine), wL, wU);
-        (uint128 a2, uint128 b2) = EngineRanges.pendingFees(uniPool, address(engine), bL, bU);
-        (uint128 a3, uint128 b3) = EngineRanges.pendingFees(uniPool, address(engine), lL, lU);
+        (uint128 a1, uint128 b1) = AzothALMLib.pendingFees(uniPool, address(engine), wL, wU);
+        (uint128 a2, uint128 b2) = AzothALMLib.pendingFees(uniPool, address(engine), bL, bU);
+        (uint128 a3, uint128 b3) = AzothALMLib.pendingFees(uniPool, address(engine), lL, lU);
         feeA = a1 + a2 + a3;
         feeB = b1 + b2 + b3;
     }

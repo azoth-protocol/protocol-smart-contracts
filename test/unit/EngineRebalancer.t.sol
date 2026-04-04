@@ -2,7 +2,7 @@
 pragma solidity ^0.8.26;
 
 import "../AzothTestBase.sol";
-import { EngineRebalancer } from "../../src/core/engine/libs/EngineRebalancer.sol";
+import { AzothALMLib } from "../../src/core/engine/libs/AzothALMLib.sol";
 import { AzothALM } from "../../src/core/engine/AzothALM.sol";
 
 contract EngineRebalancerTest is AzothTestBase {
@@ -45,7 +45,7 @@ contract EngineRebalancerTest is AzothTestBase {
         _pumpPrice(2_000_000e6);
 
         // Try to rebalance again without waiting — should revert on cooldown
-        vm.expectRevert(EngineRebalancer.CooldownActive.selector);
+        vm.expectRevert(AzothALMLib.CooldownActive.selector);
         _rebalance();
     }
 
@@ -54,7 +54,7 @@ contract EngineRebalancerTest is AzothTestBase {
         vm.warp(block.timestamp + 3601);
 
         // Tick hasn't moved enough (minTickMovement = 100 by default)
-        vm.expectRevert(EngineRebalancer.InsufficientTickMove.selector);
+        vm.expectRevert(AzothALMLib.InsufficientTickMove.selector);
         _rebalance();
     }
 
@@ -156,11 +156,11 @@ contract EngineRebalancerTest is AzothTestBase {
 
         address fakeRouter = makeAddr("fakeRouter");
 
-        EngineRebalancer.SwapInstruction memory ix =
-            EngineRebalancer.SwapInstruction({ sellA: true, sellAmount: 0.1 ether, router: fakeRouter, routerPayload: "", minReceived: 0 });
+        AzothALMLib.SwapInstruction memory ix =
+            AzothALMLib.SwapInstruction({ sellA: true, sellAmount: 0.1 ether, router: fakeRouter, routerPayload: "", minReceived: 0 });
 
         vm.prank(keeper);
-        vm.expectRevert(EngineRebalancer.InvalidRouter.selector);
+        vm.expectRevert(AzothALMLib.InvalidRouter.selector);
         alm.executeSwapRebalance(ix);
     }
 
@@ -183,7 +183,7 @@ contract EngineRebalancerTest is AzothTestBase {
             uint160(0) // sqrtPriceLimitX96
         );
 
-        EngineRebalancer.SwapInstruction memory ix = EngineRebalancer.SwapInstruction({
+        AzothALMLib.SwapInstruction memory ix = AzothALMLib.SwapInstruction({
             sellA: true,
             sellAmount: 0.001 ether,
             router: SWAP_ROUTER,
@@ -342,8 +342,8 @@ contract EngineRebalancerTest is AzothTestBase {
             uint160(0)
         );
 
-        EngineRebalancer.SwapInstruction memory ix =
-            EngineRebalancer.SwapInstruction({ sellA: true, sellAmount: 0.001 ether, router: SWAP_ROUTER, routerPayload: payload, minReceived: 0 });
+        AzothALMLib.SwapInstruction memory ix =
+            AzothALMLib.SwapInstruction({ sellA: true, sellAmount: 0.001 ether, router: SWAP_ROUTER, routerPayload: payload, minReceived: 0 });
 
         vm.prank(keeper);
         alm.executeSwapRebalance(ix);
@@ -366,8 +366,8 @@ contract EngineRebalancerTest is AzothTestBase {
             uint160(0)
         );
 
-        EngineRebalancer.SwapInstruction memory ix =
-            EngineRebalancer.SwapInstruction({ sellA: true, sellAmount: 0.001 ether, router: SWAP_ROUTER, routerPayload: payload, minReceived: 0 });
+        AzothALMLib.SwapInstruction memory ix =
+            AzothALMLib.SwapInstruction({ sellA: true, sellAmount: 0.001 ether, router: SWAP_ROUTER, routerPayload: payload, minReceived: 0 });
 
         vm.prank(keeper);
         alm.executeSwapRebalance(ix);
@@ -393,8 +393,8 @@ contract EngineRebalancerTest is AzothTestBase {
             uint160(0)
         );
 
-        EngineRebalancer.SwapInstruction memory ix =
-            EngineRebalancer.SwapInstruction({ sellA: true, sellAmount: 0.001 ether, router: SWAP_ROUTER, routerPayload: payload, minReceived: 0 });
+        AzothALMLib.SwapInstruction memory ix =
+            AzothALMLib.SwapInstruction({ sellA: true, sellAmount: 0.001 ether, router: SWAP_ROUTER, routerPayload: payload, minReceived: 0 });
 
         vm.prank(keeper);
         alm.executeSwapRebalance(ix);
@@ -418,8 +418,8 @@ contract EngineRebalancerTest is AzothTestBase {
             uint160(0)
         );
 
-        EngineRebalancer.SwapInstruction memory ix =
-            EngineRebalancer.SwapInstruction({ sellA: true, sellAmount: 0.001 ether, router: SWAP_ROUTER, routerPayload: payload, minReceived: 0 });
+        AzothALMLib.SwapInstruction memory ix =
+            AzothALMLib.SwapInstruction({ sellA: true, sellAmount: 0.001 ether, router: SWAP_ROUTER, routerPayload: payload, minReceived: 0 });
 
         // Small swap should pass the final TWAP deviation check
         vm.prank(keeper);

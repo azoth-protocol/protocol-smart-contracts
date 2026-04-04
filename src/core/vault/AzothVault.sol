@@ -17,6 +17,8 @@ import { IAzothVault } from "../../interfaces/IAzothVault.sol";
 import { PriceFetcher } from "../../libraries/PriceFetcher.sol";
 import { TokenMath } from "../../libraries/TokenMath.sol";
 import { LendingAccounting } from "../lending/libs/LendingAccounting.sol";
+import { console2 } from "forge-std/console2.sol";
+
 
 contract AzothVault is Initializable, ERC4626Upgradeable, ReentrancyGuardUpgradeable, UUPSUpgradeable, PausableUpgradeable, IAzothVault {
     using SafeERC20 for IERC20;

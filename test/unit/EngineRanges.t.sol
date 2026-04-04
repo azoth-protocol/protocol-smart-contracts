@@ -2,7 +2,7 @@
 pragma solidity ^0.8.26;
 
 import { AzothTestBase } from "../AzothTestBase.sol";
-import { EngineRanges } from "../../src/core/engine/libs/EngineRanges.sol";
+import { AzothALMLib } from "../../src/core/engine/libs/AzothALMLib.sol";
 import { IUniswapV3Pool } from "@uniswap/v3-core/contracts/interfaces/IUniswapV3Pool.sol";
 import { TickMath } from "@uniswap/v3-core/contracts/libraries/TickMath.sol";
 import { IAzothConfig } from "../../src/interfaces/IAzothConfig.sol";
@@ -13,9 +13,9 @@ contract EngineRangesHarness {
     function buildRanges(int24 currentTick, int24 tickSpacing, int24 wideRange, int24 baseRange, int24 limitRange, int24 maxTick)
         external
         pure
-        returns (EngineRanges.RangeResult memory)
+        returns (AzothALMLib.RangeResult memory)
     {
-        return EngineRanges.buildRanges(currentTick, tickSpacing, wideRange, baseRange, limitRange, maxTick);
+        return AzothALMLib.buildRanges(currentTick, tickSpacing, wideRange, baseRange, limitRange, maxTick);
     }
 
     function positionTokens(IUniswapV3Pool pool, int24 lower, int24 upper, uint128 liquidity, bool roundUp)
@@ -23,15 +23,15 @@ contract EngineRangesHarness {
         view
         returns (uint256 amountA, uint256 amountB)
     {
-        return EngineRanges.positionTokens(pool, lower, upper, liquidity, roundUp);
+        return AzothALMLib.positionTokens(pool, lower, upper, liquidity, roundUp);
     }
 
     function maxLiquidityFromTokens(int24 lower, int24 upper, uint256 availA, uint256 availB, uint160 sqrtPriceX96) external pure returns (uint128) {
-        return EngineRanges.maxLiquidityFromTokens(lower, upper, availA, availB, sqrtPriceX96);
+        return AzothALMLib.maxLiquidityFromTokens(lower, upper, availA, availB, sqrtPriceX96);
     }
 
     function pendingFees(IUniswapV3Pool pool, address owner, int24 lower, int24 upper) external view returns (uint128 feeA, uint128 feeB) {
-        return EngineRanges.pendingFees(pool, owner, lower, upper);
+        return AzothALMLib.pendingFees(pool, owner, lower, upper);
     }
 }
 
@@ -133,7 +133,7 @@ contract EngineRangesTest is AzothTestBase {
 
     function test_buildRanges_correctWideBoundaries() public view {
         (, int24 currentTick,,,,,) = pool.slot0();
-        EngineRanges.RangeResult memory r =
+        AzothALMLib.RangeResult memory r =
             harness.buildRanges(currentTick, TICK_SPACING, WIDE_RANGE_TICKS, BASE_RANGE_TICKS, LIMIT_RANGE_TICKS, TickMath.MAX_TICK);
 
         int24 floor = EngineRangesTestHelper.alignDown(currentTick, TICK_SPACING);
@@ -145,7 +145,7 @@ contract EngineRangesTest is AzothTestBase {
 
     function test_buildRanges_correctBaseBoundaries() public view {
         (, int24 currentTick,,,,,) = pool.slot0();
-        EngineRanges.RangeResult memory r =
+        AzothALMLib.RangeResult memory r =
             harness.buildRanges(currentTick, TICK_SPACING, WIDE_RANGE_TICKS, BASE_RANGE_TICKS, LIMIT_RANGE_TICKS, TickMath.MAX_TICK);
 
         int24 floor = EngineRangesTestHelper.alignDown(currentTick, TICK_SPACING);
@@ -157,7 +157,7 @@ contract EngineRangesTest is AzothTestBase {
 
     function test_buildRanges_correctLimitBid() public view {
         (, int24 currentTick,,,,,) = pool.slot0();
-        EngineRanges.RangeResult memory r =
+        AzothALMLib.RangeResult memory r =
             harness.buildRanges(currentTick, TICK_SPACING, WIDE_RANGE_TICKS, BASE_RANGE_TICKS, LIMIT_RANGE_TICKS, TickMath.MAX_TICK);
 
         int24 floor = EngineRangesTestHelper.alignDown(currentTick, TICK_SPACING);
@@ -169,7 +169,7 @@ contract EngineRangesTest is AzothTestBase {
 
     function test_buildRanges_correctLimitAsk() public view {
         (, int24 currentTick,,,,,) = pool.slot0();
-        EngineRanges.RangeResult memory r =
+        AzothALMLib.RangeResult memory r =
             harness.buildRanges(currentTick, TICK_SPACING, WIDE_RANGE_TICKS, BASE_RANGE_TICKS, LIMIT_RANGE_TICKS, TickMath.MAX_TICK);
 
         int24 floor = EngineRangesTestHelper.alignDown(currentTick, TICK_SPACING);
@@ -183,7 +183,7 @@ contract EngineRangesTest is AzothTestBase {
     function test_buildRanges_wideClampedAtMaxTick() public view {
         // Use a very small maxTick to force clamping
         int24 smallMax = 1000;
-        EngineRanges.RangeResult memory r = harness.buildRanges(0, TICK_SPACING, WIDE_RANGE_TICKS, BASE_RANGE_TICKS, LIMIT_RANGE_TICKS, smallMax);
+        AzothALMLib.RangeResult memory r = harness.buildRanges(0, TICK_SPACING, WIDE_RANGE_TICKS, BASE_RANGE_TICKS, LIMIT_RANGE_TICKS, smallMax);
 
         // wide range of 5310 should be clamped to +/-1000
         assertEq(r.wU, smallMax);
@@ -194,14 +194,14 @@ contract EngineRangesTest is AzothTestBase {
         // Extreme negative tick: wide range extends beyond -maxTick
         int24 smallMax = 2000;
         int24 negativeTick = -1990;
-        EngineRanges.RangeResult memory r = harness.buildRanges(negativeTick, TICK_SPACING, WIDE_RANGE_TICKS, BASE_RANGE_TICKS, LIMIT_RANGE_TICKS, smallMax);
+        AzothALMLib.RangeResult memory r = harness.buildRanges(negativeTick, TICK_SPACING, WIDE_RANGE_TICKS, BASE_RANGE_TICKS, LIMIT_RANGE_TICKS, smallMax);
 
         // floor(-1990, 10) = -1990. floor - 5310 = -7300 > clamped to -2000
         assertEq(r.wL, -smallMax);
     }
 
     function test_buildRanges_atZeroTick() public view {
-        EngineRanges.RangeResult memory r = harness.buildRanges(0, TICK_SPACING, WIDE_RANGE_TICKS, BASE_RANGE_TICKS, LIMIT_RANGE_TICKS, TickMath.MAX_TICK);
+        AzothALMLib.RangeResult memory r = harness.buildRanges(0, TICK_SPACING, WIDE_RANGE_TICKS, BASE_RANGE_TICKS, LIMIT_RANGE_TICKS, TickMath.MAX_TICK);
 
         // floor = 0, ceil = 10
         assertEq(r.wL, 0 - WIDE_RANGE_TICKS);
@@ -216,7 +216,7 @@ contract EngineRangesTest is AzothTestBase {
 
     function test_buildRanges_allRangesTickAligned() public view {
         (, int24 currentTick,,,,,) = pool.slot0();
-        EngineRanges.RangeResult memory r =
+        AzothALMLib.RangeResult memory r =
             harness.buildRanges(currentTick, TICK_SPACING, WIDE_RANGE_TICKS, BASE_RANGE_TICKS, LIMIT_RANGE_TICKS, TickMath.MAX_TICK);
 
         // All boundaries should be divisible by tick spacing
@@ -232,7 +232,7 @@ contract EngineRangesTest is AzothTestBase {
 
     function test_buildRanges_wideContainsBase() public view {
         (, int24 currentTick,,,,,) = pool.slot0();
-        EngineRanges.RangeResult memory r =
+        AzothALMLib.RangeResult memory r =
             harness.buildRanges(currentTick, TICK_SPACING, WIDE_RANGE_TICKS, BASE_RANGE_TICKS, LIMIT_RANGE_TICKS, TickMath.MAX_TICK);
 
         assertTrue(r.wL <= r.bL);

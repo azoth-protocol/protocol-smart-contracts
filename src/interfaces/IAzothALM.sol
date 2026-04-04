@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.26;
 
-import { EngineRebalancer } from "../core/engine/libs/EngineRebalancer.sol";
+import { AzothALMLib } from "../core/engine/libs/AzothALMLib.sol";
 
 interface IAzothALM {
     event LiquidityAdded(address indexed sender, address indexed recipient, uint256 minted, uint256 usedA, uint256 usedB);
@@ -19,7 +19,7 @@ interface IAzothALM {
         returns (uint256 minted, uint256 usedA, uint256 usedB);
     function removeLiquidity(uint256 burnAmount, uint256 minA, uint256 minB, address recipient) external returns (uint256 gotA, uint256 gotB);
     function executeRebalance() external;
-    function executeSwapRebalance(EngineRebalancer.SwapInstruction calldata instruction) external;
+    function executeSwapRebalance(AzothALMLib.SwapInstruction calldata instruction) external;
     function drainCdpFees() external returns (uint256 feeA, uint256 feeB);
     function drainTreasuryFees(address dest) external returns (uint256 feeA, uint256 feeB);
     function emergencyExitPool() external;

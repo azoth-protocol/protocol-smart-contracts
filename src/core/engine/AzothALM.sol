@@ -13,8 +13,8 @@ import { IUniswapV3MintCallback } from "@uniswap/v3-core/contracts/interfaces/ca
 import { FullMath } from "@uniswap/v3-core/contracts/libraries/FullMath.sol";
 import { IAzothConfig } from "../../interfaces/IAzothConfig.sol";
 import { IAzothALM } from "../../interfaces/IAzothALM.sol";
-import { EngineRebalancer } from "./libs/EngineRebalancer.sol";
-import { EngineRanges } from "./libs/EngineRanges.sol";
+import { AzothALMLib } from "./libs/AzothALMLib.sol";
+import { console2 } from "forge-std/console2.sol";
 
 contract AzothALM is Initializable, ERC20Upgradeable, ReentrancyGuardUpgradeable, UUPSUpgradeable, PausableUpgradeable, IUniswapV3MintCallback, IAzothALM {
     using SafeERC20 for IERC20;
@@ -78,7 +78,7 @@ contract AzothALM is Initializable, ERC20Upgradeable, ReentrancyGuardUpgradeable
     // ─── Library State ──────────────────────────────────────────
     bytes32 private constant ALM_STATE_SLOT = keccak256("azoth.alm.state");
 
-    function _almState() private pure returns (EngineRebalancer.ALMState storage s) {
+    function _almState() private pure returns (AzothALMLib.ALMState storage s) {
         bytes32 slot = ALM_STATE_SLOT;
         assembly {
             s.slot := slot
@@ -86,7 +86,7 @@ contract AzothALM is Initializable, ERC20Upgradeable, ReentrancyGuardUpgradeable
     }
 
     function _syncToLib() private {
-        EngineRebalancer.ALMState storage s = _almState();
+        AzothALMLib.ALMState storage s = _almState();
         s.config = config;
         s.poolId = poolId;
         s.uniPool = uniPool;
@@ -111,7 +111,7 @@ contract AzothALM is Initializable, ERC20Upgradeable, ReentrancyGuardUpgradeable
     }
 
     function _syncFromLib() private {
-        EngineRebalancer.ALMState storage s = _almState();
+        AzothALMLib.ALMState storage s = _almState();
         wLower = s.wLower;
         wUpper = s.wUpper;
         bLower = s.bLower;
@@ -151,8 +151,6 @@ contract AzothALM is Initializable, ERC20Upgradeable, ReentrancyGuardUpgradeable
         int24 ts = p.tickSpacing;
         maxUsableTick = (int24(887272) / ts) * ts;
 
-        // Seed lock = 10^(maxDec - 6): 1e12 for 18-dec tokens, 1 for 6-dec tokens
-        // Small enough to not impact normal deposits, large enough to prevent inflation attacks
         uint8 maxDec = p.decimalsVolatile > p.decimalsStable ? p.decimalsVolatile : p.decimalsStable;
         seedLock = maxDec > 6 ? 10 ** (maxDec - 6) : 1;
     }
@@ -185,6 +183,16 @@ contract AzothALM is Initializable, ERC20Upgradeable, ReentrancyGuardUpgradeable
 
     // ─── Liquidity Operations ───────────────────────────────────
 
+    function _passiveRebalance(AzothALMLib.ALMState storage s) internal {
+        if (s.wLower == s.wUpper && s.bLower == s.bUpper && s.lLower == s.lUpper) return;
+
+        (,, uint256 feesA, uint256 feesB) = AzothALMLib.drainAll(s);
+        AzothALMLib.splitFees(s, feesA, feesB);
+
+        (, int24 tick,,,,,) = s.uniPool.slot0();
+        AzothALMLib.buildAndSetRanges(s, tick);
+    }
+
     function addLiquidity(uint256 maxA, uint256 maxB, uint256 minA, uint256 minB, address recipient)
         external
         override
@@ -194,11 +202,13 @@ contract AzothALM is Initializable, ERC20Upgradeable, ReentrancyGuardUpgradeable
     {
         if (maxA == 0 && maxB == 0) revert ZeroAmounts();
         if (recipient == address(0)) revert ZeroRecipient();
+        console2.log("maxA: ", maxA);
+        console2.log("maxB: ", maxB);
 
         _syncToLib();
-        EngineRebalancer.ALMState storage s = _almState();
+        AzothALMLib.ALMState storage s = _almState();
 
-        EngineRebalancer.pokeAll(s);
+        _passiveRebalance(s);
 
         uint256 supply = totalSupply();
 
@@ -217,45 +227,51 @@ contract AzothALM is Initializable, ERC20Upgradeable, ReentrancyGuardUpgradeable
             }
             _mint(recipient, minted);
         } else {
-            (uint256 totalA, uint256 totalB) = EngineRebalancer.totalHoldings(s);
+            (uint256 totalA, uint256 totalB) = AzothALMLib.totalHoldings(s);
             if (totalA == 0 && totalB == 0) revert EmptyVault();
 
-            if (totalA == 0) {
-                usedB = maxB;
-                usedA = 0;
-                minted = FullMath.mulDiv(supply, usedB, totalB);
-            } else if (totalB == 0) {
+            (uint160 sqrtPriceX96,,,,,,) = uniPool.slot0();
+
+            if (msg.sender == config.getPool(poolId).vault) {
                 usedA = maxA;
-                usedB = 0;
-                minted = FullMath.mulDiv(supply, usedA, totalA);
+                usedB = maxB;
             } else {
-                uint256 requiredB = FullMath.mulDiv(maxA, totalB, totalA);
+                uint256 requiredB = AzothALMLib.toValueB(maxA, sqrtPriceX96);
                 if (requiredB <= maxB) {
                     usedA = maxA;
                     usedB = requiredB;
                 } else {
                     usedB = maxB;
-                    usedA = FullMath.mulDiv(maxB, totalA, totalB);
+                    usedA = FullMath.mulDiv(
+                        FullMath.mulDiv(maxB, 1 << 96, uint256(sqrtPriceX96)),
+                        1 << 96,
+                        uint256(sqrtPriceX96)
+                    );
                 }
-                uint256 mintedA = FullMath.mulDiv(supply, usedA, totalA);
-                uint256 mintedB = FullMath.mulDiv(supply, usedB, totalB);
-                minted = mintedA < mintedB ? mintedA : mintedB;
             }
+
+            uint256 totalValue = AzothALMLib.toValueB(totalA, sqrtPriceX96) + totalB;
+            uint256 depositValue = AzothALMLib.toValueB(usedA, sqrtPriceX96) + usedB;
+            minted = FullMath.mulDiv(supply, depositValue, totalValue);
 
             if (minted == 0) revert ZeroMint();
 
+            console2.log("usedA: ", usedA);
+            console2.log("usedB: ", usedB);
             if (usedA > 0) tokenA.safeTransferFrom(msg.sender, address(this), usedA);
             if (usedB > 0) tokenB.safeTransferFrom(msg.sender, address(this), usedB);
 
             _mint(recipient, minted);
         }
 
+        console2.log("minted: ",minted);
+
         if (s.wLower == 0 && s.wUpper == 0) {
             (, int24 tick,,,,,) = uniPool.slot0();
-            EngineRebalancer.buildAndSetRanges(s, tick);
+            AzothALMLib.buildAndSetRanges(s, tick);
         }
 
-        EngineRebalancer.deployAll(s);
+        AzothALMLib.deployAll(s);
         _syncFromLib();
 
         if (supplyCap > 0) {
@@ -293,33 +309,16 @@ contract AzothALM is Initializable, ERC20Upgradeable, ReentrancyGuardUpgradeable
 
     function _computeRemoval(uint256 burnAmount) private returns (uint256 gotA, uint256 gotB) {
         _syncToLib();
-        EngineRebalancer.ALMState storage s = _almState();
-        uint256 supply = totalSupply();
-
-        {
-            (uint256 idleA, uint256 idleB) = EngineRebalancer.idleBalances(s);
-            gotA = FullMath.mulDiv(idleA, burnAmount, supply);
-            gotB = FullMath.mulDiv(idleB, burnAmount, supply);
-        }
-
-        {
-            (uint256 posA, uint256 posB, uint256 feesA, uint256 feesB) = EngineRebalancer.withdrawProportional(s, burnAmount, supply);
-            EngineRebalancer.splitFees(s, feesA, feesB);
-            _syncFromLib();
-
-            uint256 feeShareSum = uint256(config.cdpFeeShareBps()) + config.protocolFeeShareBps();
-            unchecked {
-                gotA += posA + FullMath.mulDiv(feesA - FullMath.mulDiv(feesA, feeShareSum, 10_000), burnAmount, supply);
-                gotB += posB + FullMath.mulDiv(feesB - FullMath.mulDiv(feesB, feeShareSum, 10_000), burnAmount, supply);
-            }
-        }
+        uint256 feeShareSum = uint256(config.cdpFeeShareBps()) + config.protocolFeeShareBps();
+        (gotA, gotB) = AzothALMLib.computeRemoval(_almState(), burnAmount, totalSupply(), feeShareSum);
+        _syncFromLib();
     }
 
     // ─── Rebalance ──────────────────────────────────────────────
 
     function executeRebalance() external override nonReentrant onlyKeeper {
         _syncToLib();
-        EngineRebalancer.executeRebalance(_almState());
+        AzothALMLib.executeRebalance(_almState());
         _syncFromLib();
 
         (, int24 tick,,,,,) = uniPool.slot0();
@@ -327,9 +326,9 @@ contract AzothALM is Initializable, ERC20Upgradeable, ReentrancyGuardUpgradeable
         emit RebalanceExecuted(tick, tokenA.balanceOf(address(this)), tokenB.balanceOf(address(this)), totalSupply(), false);
     }
 
-    function executeSwapRebalance(EngineRebalancer.SwapInstruction calldata instruction) external override nonReentrant onlyKeeper {
+    function executeSwapRebalance(AzothALMLib.SwapInstruction calldata instruction) external override nonReentrant onlyKeeper {
         _syncToLib();
-        EngineRebalancer.executeSwapRebalance(_almState(), instruction);
+        AzothALMLib.executeSwapRebalance(_almState(), instruction);
         _syncFromLib();
 
         (, int24 tick,,,,,) = uniPool.slot0();
@@ -364,10 +363,10 @@ contract AzothALM is Initializable, ERC20Upgradeable, ReentrancyGuardUpgradeable
 
     function emergencyExitPool() external override onlyGuardian {
         _syncToLib();
-        EngineRebalancer.ALMState storage s = _almState();
+        AzothALMLib.ALMState storage s = _almState();
 
-        (,, uint256 feesA, uint256 feesB) = EngineRebalancer.drainAll(s);
-        EngineRebalancer.splitFees(s, feesA, feesB);
+        (,, uint256 feesA, uint256 feesB) = AzothALMLib.drainAll(s);
+        AzothALMLib.splitFees(s, feesA, feesB);
         _syncFromLib();
 
         wLower = 0;
@@ -403,59 +402,28 @@ contract AzothALM is Initializable, ERC20Upgradeable, ReentrancyGuardUpgradeable
     }
 
     function totalHoldings() external view returns (uint256 totalA, uint256 totalB) {
-        (uint256 wA, uint256 wB) = _rangeTokensView(wLower, wUpper);
-        (uint256 bA, uint256 bB) = _rangeTokensView(bLower, bUpper);
-        (uint256 lA, uint256 lB) = _rangeTokensView(lLower, lUpper);
+        (uint256 wA, uint256 wB) = AzothALMLib.rangeTokensView(uniPool, wLower, wUpper);
+        (uint256 bA, uint256 bB) = AzothALMLib.rangeTokensView(uniPool, bLower, bUpper);
+        (uint256 lA, uint256 lB) = AzothALMLib.rangeTokensView(uniPool, lLower, lUpper);
 
-        uint256 balA = tokenA.balanceOf(address(this));
-        uint256 balB = tokenB.balanceOf(address(this));
         uint256 reservedA = uint256(treasuryOwedA) + uint256(cdpOwedA);
         uint256 reservedB = uint256(treasuryOwedB) + uint256(cdpOwedB);
-
-        uint256 idleA = balA > reservedA ? balA - reservedA : 0;
-        uint256 idleB = balB > reservedB ? balB - reservedB : 0;
+        (uint256 idleA, uint256 idleB) = AzothALMLib.idleBalancesView(tokenA, tokenB, reservedA, reservedB);
 
         totalA = wA + bA + lA + idleA;
         totalB = wB + bB + lB + idleB;
     }
 
-    /// @notice Total holdings including the vault's share of unclaimed Uniswap V3 fees.
-    ///         Excludes the CDP and treasury fee portions. Used for accurate ALM token pricing.
     function totalHoldingsWithFees() external view override returns (uint256 totalA, uint256 totalB) {
         (totalA, totalB) = this.totalHoldings();
 
-        // Compute gross unclaimed fees across all ranges
-        uint256 grossFeeA;
-        uint256 grossFeeB;
-        if (wLower != wUpper) {
-            (uint128 fA, uint128 fB) = EngineRanges.pendingFees(uniPool, address(this), wLower, wUpper);
-            grossFeeA += uint256(fA);
-            grossFeeB += uint256(fB);
-        }
-        if (bLower != bUpper) {
-            (uint128 fA, uint128 fB) = EngineRanges.pendingFees(uniPool, address(this), bLower, bUpper);
-            grossFeeA += uint256(fA);
-            grossFeeB += uint256(fB);
-        }
-        if (lLower != lUpper) {
-            (uint128 fA, uint128 fB) = EngineRanges.pendingFees(uniPool, address(this), lLower, lUpper);
-            grossFeeA += uint256(fA);
-            grossFeeB += uint256(fB);
-        }
+        (uint256 grossFeeA, uint256 grossFeeB) = AzothALMLib.grossPendingFees(
+            uniPool, address(this), wLower, wUpper, bLower, bUpper, lLower, lUpper
+        );
 
-        // Only add the vault's share (gross minus CDP + treasury portions)
-        uint256 deductBps = uint256(config.cdpFeeShareBps()) + uint256(config.protocolFeeShareBps());
-        uint256 vaultBps = 10000 - deductBps;
-        totalA += grossFeeA * vaultBps / 10000;
-        totalB += grossFeeB * vaultBps / 10000;
-    }
-
-    function _rangeTokensView(int24 lower, int24 upper) private view returns (uint256 amountA, uint256 amountB) {
-        if (lower == upper) return (0, 0);
-        bytes32 key = keccak256(abi.encodePacked(address(this), lower, upper));
-        (uint128 liquidity,,,,) = uniPool.positions(key);
-        if (liquidity == 0) return (0, 0);
-        (amountA, amountB) = EngineRanges.positionTokens(uniPool, lower, upper, liquidity, false);
+        (totalA, totalB) = AzothALMLib.applyVaultFeeShare(
+            totalA, totalB, grossFeeA, grossFeeB, config.cdpFeeShareBps(), config.protocolFeeShareBps()
+        );
     }
 
     // ─── Pause ──────────────────────────────────────────────────
