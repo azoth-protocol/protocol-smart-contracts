@@ -33,8 +33,8 @@ contract Deploy is Script {
     uint24 constant WIDE_WEIGHT = 1000; // 10% to wide, 90% to base, rest to limit
 
     // ─── Seed amounts (small — deployer key is throwaway) ────────
-    uint256 constant SEED_USDC = 2e6; // 10 USDC
-    uint256 constant SEED_WETH = 0.0002 ether; // 0.001 WETH
+    uint256 constant SEED_USDC = 1e6; // 10 USDC
+    uint256 constant SEED_WETH = 0.000097 ether; // 0.001 WETH
 
     function run() external {
         uint256 pk = uint256(vm.envBytes32("PRIVATE_KEY"));

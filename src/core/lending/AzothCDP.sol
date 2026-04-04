@@ -98,9 +98,11 @@ contract AzothCDP is Initializable, ERC4626Upgradeable, ReentrancyGuardUpgradeab
 
     // ─── ERC4626 Overrides ─────────────────────────────────────────
 
-    /// @notice Return total assets backing the vault (available + borrowed + fees)
+    /// @notice Return total assets backing the vault (available + borrowed + harvested fees + unharvested stable fees in ALM)
     function totalAssets() public view override(ERC4626Upgradeable, IAzothCDP) returns (uint256) {
-        return LendingAccounting.computeTotalAssets(poolAvailable, poolBorrowed, earnedFeesStable);
+        uint256 base = LendingAccounting.computeTotalAssets(poolAvailable, poolBorrowed, earnedFeesStable);
+        // Include stable fees allocated to CDP in ALM but not yet harvested
+        return base + engine.cdpOwedB();
     }
 
     /// @dev Track poolDeposits / poolAvailable on deposit
