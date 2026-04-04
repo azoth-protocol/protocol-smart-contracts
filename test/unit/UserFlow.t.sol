@@ -6,6 +6,11 @@ import { AzothALMLib } from "../../src/core/engine/libs/AzothALMLib.sol";
 import { IUniswapV3Pool } from "@uniswap/v3-core/contracts/interfaces/IUniswapV3Pool.sol";
 import { PriceFetcher } from "../../src/libraries/PriceFetcher.sol";
 import { IAzothConfig } from "../../src/interfaces/IAzothConfig.sol";
+import { AzothLens } from "../../src/periphery/AzothLens.sol";
+import { AzothLensLib } from "../../src/periphery/libs/AzothLensLib.sol";
+import { IAzothLens } from "../../src/interfaces/IAzothLens.sol";
+import { IHubViewer } from "../../src/interfaces/IHubViewer.sol";
+import { HubViewer } from "../../src/core/hub/HubViewer.sol";
 
 contract UserFLow is AzothTestBase {
     // Tiny seed amounts (just above seedLock = 1e12)
@@ -625,5 +630,146 @@ contract UserFLow is AzothTestBase {
         emit log_named_uint("carol WETH received", carolWeth);
         assertGt(carolUsdc, 100_000e6, "carol should profit from CDP fees (stable)");
         assertGt(carolWeth, 0, "carol should receive volatile fees");
+    }
+
+    function test_lens_allFunctions_noRevert() public {
+        // ─── Setup: full protocol state ─────────────────────────
+        _seedALM();
+        _supplyUsdc(carol, 100_000e6);
+        _openPosition(alice, 1 ether);
+
+        HubViewer hv = new HubViewer(address(hub), address(config));
+        AzothLens lens = new AzothLens(address(config), address(hv));
+
+        // ─── Protocol snapshot + config ────────────────────────
+        {
+            IAzothLens.ProtocolSnapshot memory snap = lens.protocolSnapshot();
+            assertGt(snap.activePools, 0, "lens: activePools > 0");
+            assertGt(snap.totalValueLockedUSD, 0, "lens: TVL > 0");
+            assertGt(snap.totalStableSupplied, 0, "lens: stableSupplied > 0");
+            assertGt(snap.totalStableBorrowed, 0, "lens: stableBorrowed > 0");
+            emit log_named_uint("protocol TVL USD", snap.totalValueLockedUSD);
+
+            AzothLensLib.ConfigSnapshot memory cfg = lens.globalConfig();
+            assertGt(cfg.poolCount, 0, "lens: poolCount > 0");
+            assertEq(cfg.treasury, config.treasury(), "lens: treasury matches");
+            assertEq(cfg.hub, config.hub(), "lens: hub matches");
+        }
+
+        // ─── ALM snapshot ───────────────────────────────────────
+        {
+            AzothLensLib.ALMSnapshot memory almSnap = lens.almSnapshot(poolId);
+            assertGt(almSnap.totalSupply, 0, "lens: ALM totalSupply > 0");
+            assertGt(almSnap.totalA + almSnap.totalB, 0, "lens: ALM holdings > 0");
+            assertGt(almSnap.priceUSD, 0, "lens: ALM priceUSD > 0");
+            assertGt(almSnap.tvlUSD, 0, "lens: ALM TVL > 0");
+            emit log_named_uint("ALM price USD", almSnap.priceUSD);
+        }
+
+        // ─── CDP snapshot ───────────────────────────────────────
+        {
+            AzothLensLib.CDPSnapshot memory cdpSnap = lens.cdpSnapshot(poolId);
+            assertGt(cdpSnap.totalSupply, 0, "lens: CDP totalSupply > 0");
+            assertGt(cdpSnap.totalAssets, 0, "lens: CDP totalAssets > 0");
+            assertGt(cdpSnap.sharePrice, 0, "lens: CDP sharePrice > 0");
+            assertGt(cdpSnap.poolBorrowed, 0, "lens: CDP borrowed > 0");
+            emit log_named_uint("CDP share price", cdpSnap.sharePrice);
+        }
+
+        // ─── Vault snapshot ─────────────────────────────────────
+        {
+            AzothLensLib.VaultSnapshot memory vs = lens.vaultSnapshot(poolId);
+            assertGt(vs.totalSupply, 0, "lens: vault totalSupply > 0");
+            assertGt(vs.sharePrice, 0, "lens: vault sharePrice > 0");
+            assertGt(vs.totalCollateralALM, 0, "lens: vault collateral > 0");
+            assertGt(vs.healthFactor, 1e18, "lens: vault HF > 1");
+            emit log_named_uint("vault share price", vs.sharePrice);
+            emit log_named_uint("vault health factor", vs.healthFactor);
+        }
+
+        // ─── User balances ──────────────────────────────────────
+        {
+            AzothLensLib.UserBalances memory ab = lens.userBalances(alice, poolId);
+            assertGt(ab.vaultShares, 0, "lens: alice vault shares > 0");
+            assertGt(ab.vaultEquityUSD, 0, "lens: alice vault equity > 0");
+
+            AzothLensLib.UserBalances memory cb = lens.userBalances(carol, poolId);
+            assertGt(cb.cdpShares, 0, "lens: carol CDP shares > 0");
+            assertGt(cb.cdpValueUSD, 0, "lens: carol CDP value > 0");
+        }
+
+        // ─── CDP debt view ──────────────────────────────────────
+        {
+            AzothLensLib.DebtView memory dv = lens.cdpDebtView(poolId, address(vault));
+            assertGt(dv.collateralALM, 0, "lens: debt collateral > 0");
+            assertGt(dv.owedStable, 0, "lens: debt owed > 0");
+            assertGt(dv.healthFactor, 1e18, "lens: debt HF > 1");
+            assertFalse(dv.liquidatable, "lens: vault not liquidatable");
+        }
+
+        // ─── Pool card ──────────────────────────────────────────
+        {
+            IAzothLens.PoolCard memory card = lens.poolCard(poolId);
+            assertGt(card.engineTVL_USD, 0, "lens: card TVL > 0");
+            assertGt(card.almPriceUSD, 0, "lens: card ALM price > 0");
+            assertGt(card.cdpSharePrice, 0, "lens: card CDP share price > 0");
+            assertGt(card.vaultSharePrice, 0, "lens: card vault share price > 0");
+            assertTrue(card.live, "lens: card pool is live");
+            emit log_named_uint("card ALM price", card.almPriceUSD);
+            emit log_named_uint("card CDP share price", card.cdpSharePrice);
+            emit log_named_uint("card vault share price", card.vaultSharePrice);
+
+            assertEq(lens.allPoolCards().length, 1, "lens: 1 pool card");
+        }
+
+        // ─── Portfolio + supplier ───────────────────────────────
+        {
+            IAzothLens.PortfolioEntry[] memory p = lens.userPortfolio(alice);
+            assertEq(p.length, 1, "lens: alice has 1 position");
+            assertGt(p[0].vaultShares, 0, "lens: portfolio vault shares > 0");
+
+            IAzothLens.PortfolioEntry memory e = lens.userPortfolioEntry(alice, poolId);
+            assertGt(e.depositedVolatile, 0, "lens: entry deposited > 0");
+
+            IAzothLens.SupplierView[] memory s = lens.supplierPositions(carol);
+            assertEq(s.length, 1, "lens: carol has 1 supplier position");
+            assertGt(s[0].redeemableUSDC, 0, "lens: supplier redeemable > 0");
+        }
+
+        // ─── Hub views ──────────────────────────────────────────
+        {
+            IHubViewer.StakeView memory sv = lens.hubStakeDetails(alice, poolId);
+            assertGt(sv.depositedVolatile, 0, "lens: stake deposited > 0");
+            assertGt(sv.vaultShares, 0, "lens: stake shares > 0");
+            assertGt(sv.equityUSD, 0, "lens: stake equity > 0");
+
+            IHubViewer.StakeView[] memory allStakes = lens.hubAllStakes(alice);
+            assertEq(allStakes.length, 1, "lens: alice has 1 stake");
+
+            assertGt(lens.hubPreviewOpen(poolId, 1 ether).willBorrowStable, 0, "lens: preview borrow > 0");
+            assertGt(lens.hubPreviewClose(alice, poolId).estimatedVolatileBack, 0, "lens: preview volatile back > 0");
+        }
+
+        // ─── Oracle / Price ─────────────────────────────────────
+        {
+            uint256 volPrice = lens.volatilePrice(poolId);
+            uint256 stabPrice = lens.stablePrice(poolId);
+            assertGt(volPrice, 0, "lens: volatile price > 0");
+            assertGt(stabPrice, 0, "lens: stable price > 0");
+            emit log_named_uint("volatile price USD", volPrice);
+            emit log_named_uint("stable price USD", stabPrice);
+            emit log_named_int("spot tick", int256(lens.spotTick(poolId)));
+            emit log_named_int("twap tick", int256(lens.twapTick(poolId)));
+        }
+
+        // ─── Empty user returns empty ───────────────────────────
+        {
+            assertEq(lens.userPortfolio(bob).length, 0, "lens: bob has no positions");
+            assertEq(lens.supplierPositions(bob).length, 0, "lens: bob has no supplier positions");
+            AzothLensLib.UserBalances memory bobBal = lens.userBalances(bob, poolId);
+            assertEq(bobBal.vaultShares, 0, "lens: bob vault shares = 0");
+            assertEq(bobBal.cdpShares, 0, "lens: bob CDP shares = 0");
+            assertEq(bobBal.almShares, 0, "lens: bob ALM shares = 0");
+        }
     }
 }

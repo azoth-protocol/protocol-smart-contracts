@@ -1093,27 +1093,7 @@ contract VaultFlowTest is AzothTestBase {
         lens.twapTick(poolId);
     }
 
-    /// @dev 53. Estimate open returns reasonable values
-    function test_lens_estimateOpen_returnsReasonableValues() public {
-        _bootstrapPool(200_000e6);
-
-        // Need initial position for vault to have shares
-        _openPosition(alice, 1 ether);
-
-        (uint256 borrow, uint256 estALM, uint256 crBps, uint256 liqPrice) = lens.estimateOpen(poolId, 1 ether);
-
-        assertGt(borrow, 0, "estimated borrow > 0");
-        assertGt(estALM, 0, "estimated ALM > 0");
-        assertEq(crBps, 20000, "initial CR = 200%");
-        assertGt(liqPrice, 0, "liquidation price > 0");
-
-        // Borrow should be roughly equal-USD-value of 1 ETH
-        // ETH ~$2000 => borrow ~$2000 in USDC
-        assertGt(borrow, 1500e6, "borrow > $1500");
-        assertLt(borrow, 3000e6, "borrow < $3000");
-
-        _verifyLens();
-    }
+    // estimateOpen removed from lens (computed off-chain)
 
     // ═════════════════════════════════════════════════════════════════
     //  H. EDGE CASES AND SECURITY (7 tests)

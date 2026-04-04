@@ -96,17 +96,6 @@ interface IAzothLens {
     function userPortfolioEntry(address user, bytes32 poolId) external view returns (PortfolioEntry memory);
     /// @notice Returns CDP supplier positions across all pools for a user
     function supplierPositions(address user) external view returns (SupplierView[] memory);
-    /// @notice Estimates the outcome of opening a new leveraged position
-    function estimateOpen(bytes32 poolId, uint256 volatileAmount) external view returns (uint256 borrow, uint256 estALM, uint256 crBps, uint256 liqPrice);
-    /// @notice Estimates the outcome of closing a position
-    function estimateClose(address user, bytes32 poolId) external view returns (uint256 estVolatile, uint256 debtRepay, int256 estPnl);
-    /// @notice Estimates the outcome of topping up an existing position
-    function estimateTopUp(address user, bytes32 poolId, uint256 amtA, uint256 amtB)
-        external
-        view
-        returns (uint256 estALM, uint256 newCR, uint256 newLiqPrice);
-    /// @notice Estimates the outcome of paying down debt
-    function estimatePayDown(address user, bytes32 poolId, uint256 stable) external view returns (uint256 newDebt, uint256 newCR, uint256 newLiqPrice);
     /// @notice Returns the volatile token's USD price from Chainlink
     function volatilePrice(bytes32 poolId) external view returns (uint256);
     /// @notice Returns the stable token's USD price from Chainlink
@@ -115,6 +104,4 @@ interface IAzothLens {
     function spotTick(bytes32 poolId) external view returns (int24);
     /// @notice Returns the TWAP tick from the Uniswap V3 pool
     function twapTick(bytes32 poolId) external view returns (int24);
-    /// @notice Scans a list of users for liquidatable positions across all pools
-    function scanLiquidatable(address[] calldata users) external view returns (LiquidatablePosition[] memory);
 }

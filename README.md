@@ -35,10 +35,10 @@ Azoth Protocol enables **fixed 2x leveraged** concentrated liquidity provision o
 
 | Participant | Deposits | Earns | Risk |
 |---|---|---|---|
-| **LP Depositor** | WETH | 85% of 2x trading fees | 2x impermanent loss |
-| **Stability Supplier** | USDC | 10% of trading fees | Protected by 200% collateral |
+| **LP Depositor** | WETH | 90% of 2x trading fees | 2x impermanent loss |
+| **Stability Supplier** | USDC | 10% of trading fees (stable + volatile) | Protected by 200% collateral |
 
-The remaining 5% of trading fees goes to the protocol treasury.
+The remaining fees go to the protocol treasury (default 0%, configurable).
 
 ### Capital Flow
 
@@ -67,9 +67,9 @@ Uniswap V3 trading fees accrue
     v
 On rebalance, fees are collected and split:
     |
-    +---> 85% stays in ALM (LP holders get richer)
-    +---> 10% sent to CDP  (USDC suppliers get richer)
-    +---> 5%  to treasury   (protocol revenue)
+    +---> 90% stays in ALM (LP holders get richer)
+    +---> 10% sent to CDP  (suppliers get both WETH + USDC fees)
+    +---> 0%  to treasury   (configurable via protocolFeeShareBps)
 ```
 
 ### Fixed 2x Leverage
@@ -94,7 +94,7 @@ initialCollateralRatio = 2V / V = 200%
 2. Protocol borrows equal-value USDC from the CDP pool
 3. Both tokens are deployed across 3 optimized Uniswap V3 ranges
 4. ALM tokens (representing pool shares) are minted and posted as collateral
-5. You earn 85% of trading fees on 2x capital (effectively ~1.7x fee yield vs solo LP)
+5. You earn 90% of trading fees on 2x capital (effectively ~1.8x fee yield vs solo LP)
 6. Close anytime to get remaining WETH back (after repaying borrowed USDC)
 
 ### For USDC Suppliers (stability seekers)
@@ -120,8 +120,7 @@ src/
 |   |   +-- AzothALM.sol              # Thin wrapper (ERC20 ALM token)
 |   |   +-- EngineViewer.sol           # Read-only ALM data (not proxied)
 |   |   +-- libs/
-|   |       +-- EngineRebalancer.sol   # All ALM logic (external lib, DELEGATECALL)
-|   |       +-- EngineRanges.sol       # Tick math, range geometry, fees
+|   |       +-- AzothALMLib.sol        # All ALM logic (external lib, DELEGATECALL)
 |   |
 |   +-- lending/
 |   |   +-- AzothCDP.sol              # Thin wrapper (ERC4626 lending vault)
@@ -137,13 +136,17 @@ src/
 |   |       +-- HubActions.sol         # Full orchestration logic (external lib)
 |   |
 |   +-- vault/
-|   |   +-- AzothVault.sol            # ERC4626 vault (sits between Hub and CDP/ALM)
+|   |   +-- AzothVault.sol            # ERC4626 vault (thin wrapper, delegates to lib)
+|   |   +-- libs/
+|   |       +-- AzothVaultLib.sol     # All vault logic (deposit, withdraw, swap, topUp)
 |   |
 |   +-- registry/
 |       +-- AzothConfig.sol            # Singleton parameter & address registry
 |
 +-- periphery/
-|   +-- AzothLens.sol                  # Aggregated frontend data layer
+|   +-- AzothLens.sol                  # Single view point for all protocol contracts
+|   +-- libs/
+|       +-- AzothLensLib.sol           # Snapshot structs and batch readers
 |
 +-- interfaces/                        # 8 interface files
 |
@@ -159,12 +162,12 @@ All core logic lives in **external library functions** called via `DELEGATECALL`
 
 | Library | Functions | Called By |
 |---|---|---|
-| **EngineRebalancer** | `executeRebalance`, `executeSwapRebalance`, `pokeAll`, `totalHoldings`, `idleBalances`, `withdrawProportional`, `drainAll`, `splitFees`, `deployAll`, `buildAndSetRanges`, `checkTwapDeviation` | AzothALM |
-| **EngineRanges** | `buildRanges`, `positionTokens`, `maxLiquidityFromTokens`, `computeFees` | EngineRebalancer, EngineViewer |
+| **AzothALMLib** | `executeRebalance`, `executeSwapRebalance`, `totalHoldings`, `computeRemoval`, `drainAll`, `splitFees`, `deployAll`, `buildAndSetRanges`, `grossPendingFees` | AzothALM, EngineViewer |
 | **LendingCore** | `openDebt`, `settleDebt`, `lockCollateral`, `unlockCollateral`, `boostCollateral`, `seize` | AzothCDP |
 | **LendingAccounting** | `computeTotalAssets`, `computeHealthFactor` | AzothCDP, LendingViewer |
 | **HubActions** | `open`, `close`, `reduce`, `topUp`, `payDown`, `liquidate` | AzothHub (delegates to Vault) |
-| **AzothVault** | `depositFor`, `withdrawFor`, `reduceFor`, `topUpFor`, `payDownFor`, `liquidateFor`, share pricing | AzothHub via HubActions |
+| **AzothVaultLib** | `deposit`, `withdraw`, `topUp`, `payDown`, `liquidate`, `computeTotalAssets`, `computeHealthFactor`, `checkTwapGuard`, `swapVolatileForDebt` | AzothVault |
+| **AzothLensLib** | `almSnapshot`, `cdpSnapshot`, `vaultSnapshot`, `configSnapshot`, `userBalances`, `debtView` | AzothLens |
 
 ### Dependency Graph
 
@@ -187,9 +190,9 @@ HubViewer           LendingViewer          EngineViewer
 | Contract | Type | Purpose |
 |---|---|---|
 | **AzothConfig** | UUPS Proxy | Singleton registry for all protocol parameters, pool entries, keeper/router whitelists |
-| **AzothALM** | UUPS Proxy + ERC20 | Thin wrapper for 3 Uniswap V3 positions per pool. Delegates all logic to EngineRebalancer |
+| **AzothALM** | UUPS Proxy + ERC20 | Thin wrapper for 3 Uniswap V3 positions per pool. Delegates all logic to AzothALMLib |
 | **AzothCDP** | UUPS Proxy + ERC4626 | Thin wrapper for USDC lending vault. Delegates to LendingCore/LendingAccounting |
-| **AzothVault** | UUPS Proxy + ERC4626 | Vault layer between Hub and CDP/ALM. Manages aggregate borrowing, collateral, and share accounting |
+| **AzothVault** | UUPS Proxy + ERC4626 | Thin wrapper delegating to AzothVaultLib. Manages borrowing, collateral, swap-on-withdraw, and share accounting |
 | **AzothHub** | UUPS Proxy | Thin wrapper for user operations. Delegates to Vault via HubActions |
 | **EngineViewer** | Immutable | Read-only ALM data: prices, ranges, fees, rebalance status |
 | **LendingViewer** | Immutable | Read-only CDP data: share price, debt positions, health factors |
@@ -244,8 +247,9 @@ User calls: hub.close(poolId, minVolatileOut)
            - ALM collects fees, splits them (CDP/treasury/vault)
            - Returns gotA (WETH) + gotB (USDC) to Vault
       d. Repay proportional debt:
-           - Vault -> CDP.settleDebt(vault, proportionalDebt)
-           - Vault handles any shortfall internally (no pull from user)
+           - If pool returned insufficient stable, swap volatile -> stable via router
+           - Vault -> CDP.settleDebt(vault, stableForDebt)
+           - Swap uses exactOutputSingle to cover only the shortfall
       e. Burn vault shares
       f. Transfer remaining WETH to user
  2. Delete stake, emit PositionClosed
@@ -256,12 +260,14 @@ User calls: hub.close(poolId, minVolatileOut)
 ```
 User calls: hub.topUp(poolId, wethAmount, usdcAmount)
 
- 1. Hub pulls WETH + USDC from user
- 2. Hub -> CDP.boostCollateral(user, wethAmount, usdcAmount)
-      - CDP deposits tokens into ALM, gets ALM tokens
-      - CDP adds ALM to user's collateral
- 3. stake.almHeld += newALMMinted
- 4. Emit CollateralBoosted
+ 1. Hub pulls WETH + USDC from user, transfers to Vault
+ 2. Vault computes correct token ratio from pool price geometry
+      - If volatile is limiting: caps stable to required amount
+      - If stable is limiting: scales down volatile proportionally
+ 3. Vault -> ALM.addLiquidity(useA, useB) with ratio-corrected amounts
+ 4. Vault -> CDP.lockCollateral(vault, almMinted)
+ 5. Vault refunds excess tokens to Hub -> Hub refunds to user
+ 6. Emit CollateralBoosted
 ```
 
 ### 4.4 Pay Down Debt
@@ -293,10 +299,11 @@ Supplier calls: cdp.deposit(usdcAmount, receiver)
 ```
 Supplier calls: cdp.withdraw(usdcAmount, receiver, owner)
 
- 1. Checks: poolAvailable >= usdcAmount
- 2. poolDeposits -= usdcAmount, poolAvailable -= usdcAmount
- 3. Burns CDP shares proportionally
- 4. Transfers USDC to receiver
+ 1. Checks: poolAvailable + earnedFeesStable >= usdcAmount
+ 2. Draws from poolAvailable first, then from earnedFeesStable
+ 3. Distributes proportional volatile fees (WETH) based on shares/totalSupply
+ 4. Burns CDP shares proportionally
+ 5. Transfers USDC + WETH to receiver
 ```
 
 ---
@@ -399,10 +406,10 @@ The health factor is now vault-level (single borrower). All shareholders share o
 ```
 healthFactor = collateralUSD * 1e18 * 10000 / (debtUSD * liquidationThresholdBps)
 
-With default liquidationThresholdBps = 12000 (120%):
-  At entry (200% CR):   HF = 200 * 10000 / (100 * 12000) = 1.667e18
-  At 150% CR:           HF = 150 * 10000 / (100 * 12000) = 1.25e18
-  At 120% CR:           HF = 120 * 10000 / (100 * 12000) = 1.0e18  <- liquidatable
+With default liquidationThresholdBps = 10300 (103%):
+  At entry (200% CR):   HF = 200 * 10000 / (100 * 10300) = 1.942e18
+  At 150% CR:           HF = 150 * 10000 / (100 * 10300) = 1.456e18
+  At 103% CR:           HF = 103 * 10000 / (100 * 10300) = 1.0e18  <- liquidatable
 
 Vault is liquidatable when HF < 1e18
 ```
@@ -557,7 +564,7 @@ Keeper calls: alm.executeRebalance()
       cdpOwed   += fees * cdpFeeShareBps / 10000
       treasuryOwed += fees * protocolFeeShareBps / 10000
       (remainder stays as idle balance for LPs)
- 4. Compute new ranges from current tick using EngineRanges.buildRanges()
+ 4. Compute new ranges from current tick using AzothALMLib.buildAndSetRanges()
  5. Deploy liquidity:
       Wide:  30% weight
       Base:  max from remaining
@@ -599,9 +606,9 @@ if (delta < 0 && delta % windowSeconds != 0) twapTick--
 
 | Recipient | Default Share | Config Parameter |
 |---|---|---|
-| LP Holders (vault) | 85% | Remainder after CDP + Protocol |
+| LP Holders (vault) | 90% | Remainder after CDP + Protocol |
 | CDP Suppliers | 10% | `cdpFeeShareBps = 1000` |
-| Protocol Treasury | 5% | `protocolFeeShareBps = 500` |
+| Protocol Treasury | 0% | `protocolFeeShareBps = 0` (configurable) |
 
 ### 8.2 How Fees Flow
 
@@ -640,9 +647,13 @@ Keeper calls: cdp.harvestFees()
  1. CDP -> ALM.drainCdpFees()
       - Transfers cdpOwedA (WETH) + cdpOwedB (USDC) to CDP
       - Zeros out owed balances
- 2. CDP adds the stable portion to earnedFeesStable
- 3. This increases totalAssets() -> CDP share price goes up
- 4. USDC suppliers benefit from higher share price on withdrawal
+ 2. CDP stores both fee types:
+      - earnedFeesStable += feeB (USDC)
+      - earnedFeesVolatile += feeA (WETH)
+ 3. earnedFeesStable increases totalAssets() -> CDP share price goes up
+ 4. On withdrawal, suppliers receive:
+      - Proportional USDC (from deposits + stable fees)
+      - Proportional WETH (from volatile fees, based on shares/totalSupply)
 ```
 
 ---
@@ -653,7 +664,7 @@ Keeper calls: cdp.harvestFees()
 
 | Parameter | Default | Description |
 |---|---|---|
-| `liquidationThresholdBps` | 12000 (120%) | CR below which position is liquidatable |
+| `liquidationThresholdBps` | 10300 (103%) | CR below which position is liquidatable |
 | `liquidationBonusBps` | 500 (5%) | Bonus ALM tokens given to liquidators |
 | `maxLiquidationCloseBps` | 5000 (50%) | Max % of debt repayable per liquidation |
 
@@ -666,13 +677,13 @@ healthFactor = vaultCollateralUSD * 1e18 * 10000 / (vaultDebtUSD * liquidationTh
 
 Liquidatable when: healthFactor < 1e18
 
-This means: vault collateralRatio < liquidationThreshold (120%)
+This means: vault collateralRatio < liquidationThreshold (103%)
 
 Example:
-  At 200% CR: HF = 1.667 (safe)
-  At 150% CR: HF = 1.250 (safe)
-  At 120% CR: HF = 1.000 (at threshold)
-  At 110% CR: HF = 0.917 (liquidatable!)
+  At 200% CR: HF = 1.942 (safe)
+  At 150% CR: HF = 1.456 (safe)
+  At 103% CR: HF = 1.000 (at threshold)
+  At  95% CR: HF = 0.922 (liquidatable!)
 ```
 
 ### 9.3 Liquidation Flow
@@ -856,7 +867,7 @@ All tests run on an **Arbitrum mainnet fork** at block `448166560` using real Un
 | TokenMath | `unit/TokenMath.t.sol` | 26 |
 | PriceFetcher | `unit/PriceFetcher.t.sol` | 9 |
 | ALM Core (mint/burn) | `unit/EngineCore.t.sol` | 26 |
-| EngineRebalancer | `unit/EngineRebalancer.t.sol` | 23 |
+| AzothALMLib (rebalance) | `unit/EngineRebalancer.t.sol` | 23 |
 | EngineViewer | `unit/EngineViewer.t.sol` | 29 |
 | LendingCore | `unit/LendingCore.t.sol` | 39 |
 | LendingViewer | `unit/LendingViewer.t.sol` | 25 |
@@ -1016,7 +1027,7 @@ Because TWAP is a time-weighted average, it cannot be meaningfully moved within 
 
 `totalHoldingsWithFees()` includes the vault's share of unclaimed Uniswap V3 fees in all pricing calculations. This ensures accurate share prices even between fee harvests.
 
-The unclaimed fees are computed on-chain by reading Uniswap V3 position state (`feeGrowthInside`) and only the vault's portion (85% by default) is included. CDP and treasury portions are excluded since they belong to other participants.
+The unclaimed fees are computed on-chain by reading Uniswap V3 position state (`feeGrowthInside`) and only the vault's portion (90% by default) is included. CDP and treasury portions are excluded since they belong to other participants.
 
 This matters because without unclaimed fee inclusion, share prices would drop immediately after a rebalance (which collects and splits fees) and slowly recover as new fees accrue -- creating arbitrage opportunities against existing shareholders.
 

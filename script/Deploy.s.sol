@@ -51,6 +51,7 @@ contract Deploy is Script {
         bytes32 poolId = keccak256(abi.encodePacked(UNI_POOL));
         AzothALM alm;
         AzothCDP cdp;
+        AzothVault vault;
 
         {
             // 1. Deploy AzothConfig (proxy)
@@ -110,7 +111,7 @@ contract Deploy is Script {
 
             // 7. Deploy AzothVault (proxy)
             AzothVault vaultImpl = new AzothVault();
-            AzothVault vault = AzothVault(
+            vault = AzothVault(
                 address(
                     new ERC1967Proxy(address(vaultImpl), abi.encodeCall(AzothVault.initialize, (address(config), poolId, "Azoth Vault WETH/USDC", "azVault")))
                 )
@@ -137,16 +138,18 @@ contract Deploy is Script {
             config.setPoolViewers(poolId, address(engineViewer), address(lendingViewer));
         }
 
-        // 9. Configure registry — OWNER is the permanent admin/treasury/keeper
+        // 9. Configure registry — deployer sets up, then transfers to OWNER
         config.setHub(address(hub));
-        config.setTreasury(OWNER);
+        config.setTreasury(deployer); // deployer as treasury first so vault.setSwapRouter works
         config.setKeeper(OWNER, true);
         config.setSwapRouter(SWAP_ROUTER, true);
+        vault.setSwapRouter(SWAP_ROUTER);
+        config.setTreasury(OWNER); // now transfer treasury to permanent OWNER
 
-        // 10. Seed CDP with USDC (shares go to OWNER)
+        // 10. Seed CDP with USDC (shares burnt)
         IERC20(USDC).approve(address(cdp), SEED_USDC);
-        cdp.deposit(SEED_USDC, OWNER);
-        console.log("Seeded CDP to OWNER");
+        cdp.deposit(SEED_USDC, address(0xdead));
+        console.log("Burn Seeded Shares");
 
         // 11. Seed vault position (must be called by deployer, position under deployer)
         IERC20(WETH).approve(address(hub), SEED_WETH);
