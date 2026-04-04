@@ -561,6 +561,8 @@ event FeesHarvested(
 - Calculate APY for suppliers
 - Monitor fee accrual rate
 
+> **Note**: `FeesHarvested` is emitted both when the keeper calls `harvestFees()` and automatically on every CDP withdrawal/redeem. The CDP share price (`totalAssets`) already reflects uncollected V3 fees via oracle pricing, so APY calculations based on `sharePrice()` are accurate in real-time without waiting for harvest events.
+
 ---
 
 ### AzothALM Events
@@ -1084,7 +1086,7 @@ The single entry point for aggregated reads. All functions are `view`.
 
 | Function | Signature | Returns | Description |
 |----------|-----------|---------|-------------|
-| `totalAssets` | `totalAssets()` | `uint256` | Total assets (ERC-4626) |
+| `totalAssets` | `totalAssets()` | `uint256` | Total assets including uncollected V3 fees (ERC-4626) |
 | `poolDeposits` | `poolDeposits()` | `uint256` | Total stable deposited |
 | `poolBorrowed` | `poolBorrowed()` | `uint256` | Total stable lent out |
 | `poolAvailable` | `poolAvailable()` | `uint256` | Available for borrowing |
@@ -1128,6 +1130,7 @@ The single entry point for aggregated reads. All functions are `view`.
 | `treasuryOwedB` | `treasuryOwedB()` | `uint128` | Treasury owed tokenB |
 | `cdpOwedA` | `cdpOwedA()` | `uint128` | CDP owed tokenA |
 | `cdpOwedB` | `cdpOwedB()` | `uint128` | CDP owed tokenB |
+| `cdpPendingFeesInStable` | `cdpPendingFeesInStable()` | `uint256` | CDP's uncollected V3 fees in stable units |
 | `readSlots` | `readSlots(bytes32[] calldata slots)` | `bytes32[] memory` | Raw storage reads |
 
 ---
@@ -1303,10 +1306,14 @@ Uniswap V3 Trading Fees
    uint256 volatileFees = cdp.earnedFeesVolatile();
    ```
 
-4. **Unharvested fees** (pending in ALM for CDP):
+4. **CDP's total uncollected fee value** (included in `totalAssets` automatically):
    ```solidity
-   (uint256 valueA, uint256 valueB, uint256 valueUSD) = lendingViewer.unharvestableFees();
+   uint256 pendingStableValue = alm.cdpPendingFeesInStable(); // uncollected V3 fees in stable terms
+   uint128 owedB = alm.cdpOwedB();                            // collected but not yet harvested
+   // Both are already included in cdp.totalAssets() and reflected in share price
    ```
+
+> **Note**: `cdp.totalAssets()` = poolAvailable + poolBorrowed + earnedFeesStable + cdpOwedB + cdpPendingFeesInStable. The share price reflects all fee layers in real-time.
 
 ### APY Calculation
 

@@ -36,6 +36,8 @@ interface IAzothALM {
     function totalHoldings() external view returns (uint256 totalA, uint256 totalB);
     /// @notice Returns total holdings including the vault's share of uncollected fees
     function totalHoldingsWithFees() external view returns (uint256 totalA, uint256 totalB);
+    /// @notice Returns the CDP's share of uncollected V3 fees, valued in stable token units
+    function cdpPendingFeesInStable() external view returns (uint256);
 
     // ── Storage getters ──────────────────────────────────────
     /// @notice Wide range lower tick

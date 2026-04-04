@@ -642,8 +642,17 @@ if (delta < 0 && delta % windowSeconds != 0) twapTick--
 ### 8.3 Fee Harvesting
 
 ```
-Keeper calls: cdp.harvestFees()
+Fees are harvested in two ways:
 
+A. Auto-harvest on withdraw/redeem:
+   - Every CDP withdrawal automatically drains pending fees first
+   - Suppliers always receive up-to-date fee earnings without waiting for a keeper
+
+B. Keeper calls: cdp.harvestFees()
+   - Can be called periodically to keep earnedFees buckets fresh
+   - Useful for accurate on-chain accounting between withdrawals
+
+Harvest flow:
  1. CDP -> ALM.drainCdpFees()
       - Transfers cdpOwedA (WETH) + cdpOwedB (USDC) to CDP
       - Zeros out owed balances
@@ -1025,11 +1034,18 @@ Because TWAP is a time-weighted average, it cannot be meaningfully moved within 
 
 ## 16. Unclaimed Fee Pricing
 
-`totalHoldingsWithFees()` includes the vault's share of unclaimed Uniswap V3 fees in all pricing calculations. This ensures accurate share prices even between fee harvests.
+Both the ALM (vault depositors) and the CDP (stable suppliers) include unclaimed Uniswap V3 fees in their pricing:
 
-The unclaimed fees are computed on-chain by reading Uniswap V3 position state (`feeGrowthInside`) and only the vault's portion (90% by default) is included. CDP and treasury portions are excluded since they belong to other participants.
+**ALM / Vault**: `totalHoldingsWithFees()` includes the vault's share of unclaimed fees in all pricing calculations. Only the vault's portion (after deducting CDP and treasury shares) is included.
 
-This matters because without unclaimed fee inclusion, share prices would drop immediately after a rebalance (which collects and splits fees) and slowly recover as new fees accrue -- creating arbitrage opportunities against existing shareholders.
+**CDP**: `totalAssets()` includes three layers of fee accrual:
+1. `earnedFeesStable` — fees already harvested into the CDP
+2. `engine.cdpOwedB()` — fees collected by the ALM during rebalance but not yet drained to CDP
+3. `engine.cdpPendingFeesInStable()` — CDP's share of uncollected V3 fees, converted to stable value using Chainlink oracle prices
+
+This ensures the CDP share price reflects all earned fees in real-time, even before rebalance or harvest. The volatile portion of uncollected fees (WETH) is converted to stable (USDC) using `feedVolatile` and `feedStable` oracle prices.
+
+This matters because without unclaimed fee inclusion, share prices would drop immediately after a rebalance (which collects and splits fees) and slowly recover as new fees accrue — creating arbitrage opportunities against existing shareholders.
 
 ---
 

@@ -104,6 +104,67 @@ contract UserFLow is AzothTestBase {
         assertLe(diff * 10_000 / sharePriceBefore, 10, "share price change should be < 0.1%");
     }
 
+    function test_cdpSharePrice_increasesAfterFees() public {
+        // ── 1. Deposit from the vault ─────────────────────────────────
+        _seedALM();
+        _supplyUsdc(carol, 10_000e6);
+        _openPosition(alice, 0.5 ether);
+
+        // ── 2. Check initial share prices ───────────────────────────────
+        uint256 priceBefore = lendingViewer.sharePrice();
+        uint256 totalAssetsBefore = cdp.totalAssets();
+        emit log_named_uint("CDP share price before", priceBefore);
+        emit log_named_uint("ALM share price before", _almSharePrice());
+        emit log_named_uint("Vault share price before", vault.sharePrice());
+        _assertApproxBps(priceBefore, 1e6, 500, "initial share price ~ 1:1");
+
+        // ── 3. Generate trading volume → unclaimed fees in the pool ───
+        for (uint256 i; i < 5; i++) {
+            _generateFees(5_000_000e6);
+        }
+
+        // Move price to trigger rebalance, warp past TWAP cooldown
+        _pumpPrice(5_000_000e6);
+        vm.warp(block.timestamp + 7200);
+
+        // Rebalance collects Uniswap LP fees, splits to CDP owed buckets
+        // _rebalance();
+        // No explicit harvest needed — CDP auto-harvests on withdraw
+
+        // ── 4. Share prices after fee generation ─────────────────────────
+        uint256 priceAfter = lendingViewer.sharePrice();
+        uint256 totalAssetsAfter = cdp.totalAssets();
+        emit log_named_uint("CDP share price after", priceAfter);
+        emit log_named_uint("ALM share price after", _almSharePrice());
+        emit log_named_uint("Vault share price after", vault.sharePrice());
+
+        assertGt(totalAssetsAfter, totalAssetsBefore, "totalAssets increased from fees");
+        assertGt(priceAfter, priceBefore, "CDP share price increased after fee harvest");
+
+        // ── 5. Withdraw from vault then CDP ───────────────────────────
+        //    Close vault position first to free borrowed USDC
+        _closePosition(alice);
+
+        uint256 carolUsdcBefore = IERC20(USDC).balanceOf(carol);
+        uint256 carolWethBefore = IERC20(WETH).balanceOf(carol);
+
+        // Withdraw triggers auto-harvest — include cdpOwedB (about to be harvested)
+        uint256 maxAssets = cdp.poolAvailable() + cdp.earnedFeesStable() + alm.cdpOwedB();
+        vm.startPrank(carol);
+        cdp.withdraw(maxAssets, carol, carol);
+        vm.stopPrank();
+
+        uint256 usdcReturned = IERC20(USDC).balanceOf(carol) - carolUsdcBefore;
+        uint256 wethReturned = IERC20(WETH).balanceOf(carol) - carolWethBefore;
+
+        emit log_named_uint("carol USDC returned", usdcReturned);
+        emit log_named_uint("carol WETH returned", wethReturned);
+
+        // Returns in volatile + stables: more than what was deposited
+        assertGe(usdcReturned, 10_000e6, "USDC returned >= initial deposit");
+        assertGt(wethReturned, 0, "should receive volatile fee share (WETH)");
+    }
+
     function test_withdraw_fullPosition() public {
         // Seed ALM + supply CDP + deposit 1 ETH (same as test_firstDeposit_1WETH)
         _seedALM();

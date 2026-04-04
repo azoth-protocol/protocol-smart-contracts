@@ -98,11 +98,12 @@ contract AzothCDP is Initializable, ERC4626Upgradeable, ReentrancyGuardUpgradeab
 
     // ─── ERC4626 Overrides ─────────────────────────────────────────
 
-    /// @notice Return total assets backing the vault (available + borrowed + harvested fees + unharvested stable fees in ALM)
+    /// @notice Return total assets backing the vault (available + borrowed + harvested fees + unharvested fees + uncollected V3 fees)
     function totalAssets() public view override(ERC4626Upgradeable, IAzothCDP) returns (uint256) {
         uint256 base = LendingAccounting.computeTotalAssets(poolAvailable, poolBorrowed, earnedFeesStable);
         // Include stable fees allocated to CDP in ALM but not yet harvested
-        return base + engine.cdpOwedB();
+        // Plus CDP's share of uncollected V3 fees (converted to stable via oracle)
+        return base + engine.cdpOwedB() + engine.cdpPendingFeesInStable();
     }
 
     /// @dev Track poolDeposits / poolAvailable on deposit
@@ -114,6 +115,7 @@ contract AzothCDP is Initializable, ERC4626Upgradeable, ReentrancyGuardUpgradeab
 
     /// @dev Track poolDeposits / poolAvailable on withdraw + distribute proportional volatile fees
     function _withdraw(address caller, address receiver, address owner, uint256 assets, uint256 shares) internal override {
+        _harvestFeesInternal();
         if (poolAvailable + earnedFeesStable < assets) revert InsufficientAvailable();
         uint256 fromAvailable = assets > poolAvailable ? poolAvailable : assets;
         uint256 fromFees = assets - fromAvailable;
@@ -237,14 +239,19 @@ contract AzothCDP is Initializable, ERC4626Upgradeable, ReentrancyGuardUpgradeab
 
     // ─── Fee Collection ────────────────────────────────────────────
 
+    /// @dev Drain accrued CDP fees from the ALM engine into earned buckets
+    function _harvestFeesInternal() private {
+        (uint256 feeA, uint256 feeB) = engine.drainCdpFees();
+        if (feeA > 0 || feeB > 0) {
+            earnedFeesStable += feeB;
+            earnedFeesVolatile += feeA;
+            emit FeesHarvested(feeA, feeB, feeB);
+        }
+    }
+
     /// @notice Collect accrued CDP fees from the ALM engine
     function harvestFees() external override onlyKeeper nonReentrant {
-        (uint256 feeA, uint256 feeB) = engine.drainCdpFees();
-
-        earnedFeesStable += feeB;
-        earnedFeesVolatile += feeA;
-
-        emit FeesHarvested(feeA, feeB, feeB);
+        _harvestFeesInternal();
     }
 
     // ─── Pause ─────────────────────────────────────────────────────

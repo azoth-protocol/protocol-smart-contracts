@@ -14,6 +14,7 @@ import { FullMath } from "@uniswap/v3-core/contracts/libraries/FullMath.sol";
 import { IAzothConfig } from "../../interfaces/IAzothConfig.sol";
 import { IAzothALM } from "../../interfaces/IAzothALM.sol";
 import { AzothALMLib } from "./libs/AzothALMLib.sol";
+import { PriceFetcher } from "../../libraries/PriceFetcher.sol";
 
 contract AzothALM is Initializable, ERC20Upgradeable, ReentrancyGuardUpgradeable, UUPSUpgradeable, PausableUpgradeable, IUniswapV3MintCallback, IAzothALM {
     using SafeERC20 for IERC20;
@@ -432,6 +433,26 @@ contract AzothALM is Initializable, ERC20Upgradeable, ReentrancyGuardUpgradeable
         (uint256 grossFeeA, uint256 grossFeeB) = AzothALMLib.grossPendingFees(uniPool, address(this), wLower, wUpper, bLower, bUpper, lLower, lUpper);
 
         (totalA, totalB) = AzothALMLib.applyVaultFeeShare(totalA, totalB, grossFeeA, grossFeeB, config.cdpFeeShareBps(), config.protocolFeeShareBps());
+    }
+
+    /// @notice Returns CDP's share of uncollected V3 fees, valued in stable token units
+    function cdpPendingFeesInStable() external view override returns (uint256 valueInStable) {
+        (uint256 grossFeeA, uint256 grossFeeB) = AzothALMLib.grossPendingFees(uniPool, address(this), wLower, wUpper, bLower, bUpper, lLower, lUpper);
+        uint16 cdpBps = config.cdpFeeShareBps();
+        uint256 cdpFeeA = grossFeeA * cdpBps / 10_000;
+        uint256 cdpFeeB = grossFeeB * cdpBps / 10_000;
+
+        // Convert volatile fees (tokenA) to stable using oracle prices
+        IAzothConfig.PoolEntry memory p = config.getPool(poolId);
+        uint256 volPrice = PriceFetcher.readUSD(p.feedVolatile);
+        uint256 stabPrice = PriceFetcher.readUSD(p.feedStable);
+
+        // cdpFeeA is in volatile decimals (18), convert to USD then to stable decimals
+        // volPrice and stabPrice are WAD (18 dec)
+        uint256 feeAinUSD = cdpFeeA * volPrice / (10 ** p.decimalsVolatile);
+        uint256 feeAinStable = feeAinUSD * (10 ** p.decimalsStable) / stabPrice;
+
+        valueInStable = feeAinStable + cdpFeeB;
     }
 
     // ─── Pause ──────────────────────────────────────────────────

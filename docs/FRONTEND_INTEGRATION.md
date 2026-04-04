@@ -384,6 +384,8 @@ uint256 stableOut = IERC4626(cdpAddress).redeem(shareAmount, userAddress, userAd
 
 **Returns**: `uint256 assets` — stable tokens returned
 
+> **Note**: Withdrawals auto-harvest pending fees from the ALM before processing. Suppliers receive both stable tokens (USDC from deposits + earned fees) and volatile tokens (WETH fee share, transferred separately based on share proportion). No need to wait for a keeper harvest.
+
 **Preview before redeeming**:
 ```solidity
 uint256 expectedStable = lendingViewer.previewRedeem(shareAmount);
