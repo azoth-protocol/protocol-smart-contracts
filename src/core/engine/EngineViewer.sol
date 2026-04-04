@@ -18,6 +18,7 @@ contract EngineViewer is IEngineViewer {
     IAzothConfig public immutable config;
     bytes32 public immutable poolId;
 
+    /// @notice Sets immutable references to the ALM engine, Uniswap pool, and config
     constructor(address _engine, address _uniPool, address _config, bytes32 _poolId) {
         engine = IAzothALM(_engine);
         uniPool = IUniswapV3Pool(_uniPool);
@@ -27,27 +28,33 @@ contract EngineViewer is IEngineViewer {
 
     // ── Internal helpers ─────────────────────────────────────
 
+    /// @notice Fetches the pool configuration entry from the config contract
     function _pool() internal view returns (IAzothConfig.PoolEntry memory) {
         return config.getPool(poolId);
     }
 
+    /// @notice Reads total holdings from the engine (excludes uncollected fees)
     function _totalHoldingsView() internal view returns (uint256 totalA, uint256 totalB) {
         return engine.totalHoldings();
     }
 
+    /// @notice Reads total holdings from the engine including the vault's pending fee share
     function _totalHoldingsWithFeesView() internal view returns (uint256 totalA, uint256 totalB) {
         return engine.totalHoldingsWithFees();
     }
 
+    /// @notice Returns the ALM token total supply
     function _supply() internal view returns (uint256) {
         return IERC20(address(engine)).totalSupply();
     }
 
     // ── Token balances ──────────────────────────────────────
+    /// @notice Returns combined tokenA and tokenB across all positions and idle balances
     function totalHoldings(bool /* roundUp */ ) external view override returns (uint256 totalA, uint256 totalB) {
         return _totalHoldingsView();
     }
 
+    /// @notice Returns undeployed tokenA balance (excluding reserved fees)
     function idleBalanceA() external view override returns (uint256) {
         IAzothConfig.PoolEntry memory p = _pool();
         uint256 bal = IERC20(p.volatile).balanceOf(address(engine));
@@ -55,6 +62,7 @@ contract EngineViewer is IEngineViewer {
         return bal > reserved ? bal - reserved : 0;
     }
 
+    /// @notice Returns undeployed tokenB balance (excluding reserved fees)
     function idleBalanceB() external view override returns (uint256) {
         IAzothConfig.PoolEntry memory p = _pool();
         uint256 bal = IERC20(p.stable).balanceOf(address(engine));
@@ -62,6 +70,7 @@ contract EngineViewer is IEngineViewer {
         return bal > reserved ? bal - reserved : 0;
     }
 
+    /// @notice Returns tokenA/tokenB amounts in a specific tick range position
     function rangeHoldings(int24 lower, int24 upper, bool roundUp) external view override returns (uint256, uint256) {
         bytes32 key = keccak256(abi.encodePacked(address(engine), lower, upper));
         (uint128 liquidity,,,,) = uniPool.positions(key);
@@ -70,6 +79,7 @@ contract EngineViewer is IEngineViewer {
     }
 
     // ── Position info ───────────────────────────────────────
+    /// @notice Returns the current wide, base, and limit tick boundaries
     function activeRanges() external view override returns (int24 wL, int24 wU, int24 bL, int24 bU, int24 lL, int24 lU) {
         wL = engine.wLower();
         wU = engine.wUpper();
@@ -79,6 +89,7 @@ contract EngineViewer is IEngineViewer {
         lU = engine.lUpper();
     }
 
+    /// @notice Returns the liquidity amounts deployed in wide, base, and limit ranges
     function rangeLiquidities() external view override returns (uint128 wideLiq, uint128 baseLiq, uint128 limitLiq) {
         (int24 wL, int24 wU, int24 bL, int24 bU, int24 lL, int24 lU) =
             (engine.wLower(), engine.wUpper(), engine.bLower(), engine.bUpper(), engine.lLower(), engine.lUpper());
@@ -91,17 +102,20 @@ contract EngineViewer is IEngineViewer {
         (limitLiq,,,,) = uniPool.positions(key);
     }
 
+    /// @notice Returns the current tick from the Uniswap pool
     function currentTick() external view override returns (int24) {
         (, int24 tick,,,,,) = uniPool.slot0();
         return tick;
     }
 
+    /// @notice Returns the current sqrtPriceX96 from the Uniswap pool
     function currentSqrtPrice() external view override returns (uint160) {
         (uint160 sqrtPriceX96,,,,,,) = uniPool.slot0();
         return sqrtPriceX96;
     }
 
     // ── ALM token pricing ───────────────────────────────────
+    /// @notice Returns the ALM token price in USD (18 decimals) using Chainlink feeds
     function tokenPriceUSD() external view override returns (uint256) {
         (uint256 holdA, uint256 holdB) = _totalHoldingsWithFeesView();
         uint256 supply = _supply();
@@ -117,6 +131,7 @@ contract EngineViewer is IEngineViewer {
         return (valueA + valueB) * 1e18 / supply;
     }
 
+    /// @notice Returns the ALM token price denominated in tokenA (18 decimals)
     function tokenPriceInA() external view override returns (uint256) {
         (uint256 holdA, uint256 holdB) = _totalHoldingsWithFeesView();
         uint256 supply = _supply();
@@ -128,6 +143,7 @@ contract EngineViewer is IEngineViewer {
         return totalValueA * 1e18 / supply;
     }
 
+    /// @notice Returns the ALM token price denominated in tokenB (18 decimals)
     function tokenPriceInB() external view override returns (uint256) {
         (uint256 holdA, uint256 holdB) = _totalHoldingsWithFeesView();
         uint256 supply = _supply();
@@ -139,6 +155,7 @@ contract EngineViewer is IEngineViewer {
         return totalValueB * 1e18 / supply;
     }
 
+    /// @notice Returns the total vault value in USD (18 decimals) using Chainlink feeds
     function totalValueUSD() external view override returns (uint256) {
         (uint256 holdA, uint256 holdB) = _totalHoldingsWithFeesView();
         IAzothConfig.PoolEntry memory p = _pool();
@@ -151,11 +168,13 @@ contract EngineViewer is IEngineViewer {
         return valueA + valueB;
     }
 
+    /// @notice Returns total ALM tokens minted (same as ERC20 totalSupply)
     function totalMinted() external view override returns (uint256) {
         return IERC20(address(engine)).totalSupply();
     }
 
     // ── Fee info ────────────────────────────────────────────
+    /// @notice Returns total uncollected trading fees across all ranges
     function grossPendingFees() external view override returns (uint128 feeA, uint128 feeB) {
         (int24 wL, int24 wU, int24 bL, int24 bU, int24 lL, int24 lU) =
             (engine.wLower(), engine.wUpper(), engine.bLower(), engine.bUpper(), engine.lLower(), engine.lUpper());
@@ -166,6 +185,7 @@ contract EngineViewer is IEngineViewer {
         feeB = b1 + b2 + b3;
     }
 
+    /// @notice Returns the CDP's share of uncollected pending fees
     function cdpPendingFees() external view override returns (uint128 feeA, uint128 feeB) {
         (uint128 grossA, uint128 grossB) = this.grossPendingFees();
         uint16 cdpBps = config.cdpFeeShareBps();
@@ -173,6 +193,7 @@ contract EngineViewer is IEngineViewer {
         feeB = uint128(uint256(grossB) * cdpBps / 10000);
     }
 
+    /// @notice Returns the treasury's share of uncollected pending fees
     function treasuryPendingFees() external view override returns (uint128 feeA, uint128 feeB) {
         (uint128 grossA, uint128 grossB) = this.grossPendingFees();
         uint16 protoBps = config.protocolFeeShareBps();
@@ -180,6 +201,7 @@ contract EngineViewer is IEngineViewer {
         feeB = uint128(uint256(grossB) * protoBps / 10000);
     }
 
+    /// @notice Returns the vault depositors' share of uncollected pending fees
     function vaultPendingFees() external view override returns (uint128 feeA, uint128 feeB) {
         (uint128 grossA, uint128 grossB) = this.grossPendingFees();
         (uint128 cdpA, uint128 cdpB) = this.cdpPendingFees();
@@ -188,25 +210,30 @@ contract EngineViewer is IEngineViewer {
         feeB = grossB - cdpB - trB;
     }
 
+    /// @notice Returns already-collected fees owed to the CDP (awaiting drain)
     function cdpOwedFees() external view override returns (uint128 owedA, uint128 owedB) {
         owedA = engine.cdpOwedA();
         owedB = engine.cdpOwedB();
     }
 
+    /// @notice Returns already-collected fees owed to the treasury (awaiting drain)
     function treasuryOwedFees() external view override returns (uint128 owedA, uint128 owedB) {
         owedA = engine.treasuryOwedA();
         owedB = engine.treasuryOwedB();
     }
 
     // ── Rebalance state ─────────────────────────────────────
+    /// @notice Returns the tick at which the last rebalance was anchored
     function anchorTick() external view override returns (int24) {
         return engine.anchorTick();
     }
 
+    /// @notice Returns the block timestamp of the last rebalance
     function lastRebalanceTimestamp() external view override returns (uint48) {
         return engine.lastRebalanceAt();
     }
 
+    /// @notice Returns seconds remaining before a rebalance is allowed (0 if ready)
     function cooldownRemaining() external view override returns (uint256) {
         uint48 last = engine.lastRebalanceAt();
         if (last == 0) return 0;
@@ -216,6 +243,7 @@ contract EngineViewer is IEngineViewer {
         return readyAt - block.timestamp;
     }
 
+    /// @notice Checks if a rebalance can execute (cooldown elapsed and sufficient tick movement)
     function isRebalanceReady() external view override returns (bool ready, string memory reason) {
         // Check cooldown
         uint48 last = engine.lastRebalanceAt();
@@ -239,6 +267,7 @@ contract EngineViewer is IEngineViewer {
         return (true, "");
     }
 
+    /// @notice Returns the TWAP tick over the configured observation window
     function twapTick() external view override returns (int24) {
         uint32 window = config.twapWindowSeconds();
         if (window == 0) return 0;
@@ -246,13 +275,18 @@ contract EngineViewer is IEngineViewer {
     }
 
     // ── Deposit preview ─────────────────────────────────────
+    /// @notice Simulates a deposit and returns expected ALM shares minted and tokens used
     function previewDeposit(uint256 maxA, uint256 maxB) external view override returns (uint256 willMint, uint256 willUseA, uint256 willUseB) {
         uint256 supply = _supply();
         if (supply == 0) {
             willUseA = maxA;
             willUseB = maxB;
-            uint256 raw = willUseA > willUseB ? willUseA : willUseB;
-            willMint = raw > 1e15 ? raw - 1e15 : 0;
+            (uint160 sqrtPriceX96,,,,,,) = uniPool.slot0();
+            uint256 valueInB = AzothALMLib.toValueB(willUseA, sqrtPriceX96) + willUseB;
+            IAzothConfig.PoolEntry memory p = _pool();
+            uint256 raw = valueInB * (10 ** (18 - p.decimalsStable));
+            uint256 _seedLock = p.decimalsVolatile > 6 ? 10 ** (p.decimalsVolatile - 6) : 1;
+            willMint = raw > _seedLock ? raw - _seedLock : 0;
             return (willMint, willUseA, willUseB);
         }
         (uint256 totalA, uint256 totalB) = _totalHoldingsView();
@@ -278,6 +312,7 @@ contract EngineViewer is IEngineViewer {
         }
     }
 
+    /// @notice Simulates a withdrawal and returns expected tokenA/tokenB received
     function previewWithdraw(uint256 burnAmount) external view override returns (uint256 willGetA, uint256 willGetB) {
         uint256 supply = _supply();
         if (supply == 0) return (0, 0);
@@ -286,6 +321,7 @@ contract EngineViewer is IEngineViewer {
         willGetB = FullMath.mulDiv(totalB, burnAmount, supply);
     }
 
+    /// @notice Returns the current tokenB-per-tokenA ratio required for deposits (18 decimals)
     function depositRatio() external view override returns (uint256 bPerA) {
         (uint256 totalA, uint256 totalB) = _totalHoldingsView();
         if (totalA == 0) return 0;

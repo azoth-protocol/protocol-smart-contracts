@@ -80,6 +80,7 @@ library AzothALMLib {
     //  EXTERNAL — Rebalance
     // ═══════════════════════════════════════════════════════════════
 
+    /// @notice Drains all positions, splits fees, rebuilds ranges, and redeploys liquidity
     function executeRebalance(ALMState storage s) external {
         _validatePreconditions(s);
         (,, uint256 feesA, uint256 feesB) = _drainAll(s);
@@ -89,6 +90,7 @@ library AzothALMLib {
         _deployAll(s);
     }
 
+    /// @notice Drains positions, executes a token swap via router, then rebuilds and redeploys
     function executeSwapRebalance(ALMState storage s, SwapInstruction calldata ix) external {
         _validatePreconditions(s);
         if (!s.config.swapRouter(ix.router)) revert InvalidRouter();
@@ -105,6 +107,7 @@ library AzothALMLib {
     //  EXTERNAL — Called from AzothALM
     // ═══════════════════════════════════════════════════════════════
 
+    /// @notice Returns total tokenA and tokenB across all ranges and idle balances
     function totalHoldings(ALMState storage s) external view returns (uint256 totalA, uint256 totalB) {
         (uint256 wA, uint256 wB) = _rangeTokens(s, s.wLower, s.wUpper);
         (uint256 bA, uint256 bB) = _rangeTokens(s, s.bLower, s.bUpper);
@@ -114,18 +117,22 @@ library AzothALMLib {
         totalB = wB + bB + lB + idleB;
     }
 
+    /// @notice Burns all liquidity from wide, base, and limit ranges and collects tokens
     function drainAll(ALMState storage s) external returns (uint256 collectedA, uint256 collectedB, uint256 feesA, uint256 feesB) {
         return _drainAll(s);
     }
 
+    /// @notice Allocates collected fees to CDP and treasury buckets based on config BPS
     function splitFees(ALMState storage s, uint256 feesA, uint256 feesB) external {
         _splitFees(s, feesA, feesB);
     }
 
+    /// @notice Mints liquidity into wide, base, and limit ranges from idle balances
     function deployAll(ALMState storage s) external {
         _deployAll(s);
     }
 
+    /// @notice Computes new tick boundaries and writes them to state
     function buildAndSetRanges(ALMState storage s, int24 tick) external {
         _buildAndSetRanges(s, tick);
     }
@@ -134,10 +141,8 @@ library AzothALMLib {
     //  EXTERNAL — Compute Removal (moved from AzothALM)
     // ═══════════════════════════════════════════════════════════════
 
-    function computeRemoval(ALMState storage s, uint256 burnAmount, uint256 supply, uint256 feeShareSumBps)
-        external
-        returns (uint256 gotA, uint256 gotB)
-    {
+    /// @notice Computes tokenA/tokenB owed for burning ALM shares, withdrawing pro-rata from all ranges
+    function computeRemoval(ALMState storage s, uint256 burnAmount, uint256 supply, uint256 feeShareSumBps) external returns (uint256 gotA, uint256 gotB) {
         {
             (uint256 idleA, uint256 idleB) = _idleBalances(s);
             gotA = FullMath.mulDiv(idleA, burnAmount, supply);
@@ -154,47 +159,50 @@ library AzothALMLib {
         }
     }
 
-    function _withdrawAllRanges(ALMState storage s, uint256 burnAmount, uint256 supply)
-        private
-        returns (uint256[4] memory r)
-    {
+    /// @notice Withdraws proportional liquidity from all three ranges and aggregates results
+    function _withdrawAllRanges(ALMState storage s, uint256 burnAmount, uint256 supply) private returns (uint256[4] memory r) {
         (uint256 pA, uint256 pB, uint256 fA, uint256 fB) = _withdrawRange(s, s.wLower, s.wUpper, burnAmount, supply);
-        r[0] = pA; r[1] = pB; r[2] = fA; r[3] = fB;
+        r[0] = pA;
+        r[1] = pB;
+        r[2] = fA;
+        r[3] = fB;
 
         (pA, pB, fA, fB) = _withdrawRange(s, s.bLower, s.bUpper, burnAmount, supply);
-        r[0] += pA; r[1] += pB; r[2] += fA; r[3] += fB;
+        r[0] += pA;
+        r[1] += pB;
+        r[2] += fA;
+        r[3] += fB;
 
         (pA, pB, fA, fB) = _withdrawRange(s, s.lLower, s.lUpper, burnAmount, supply);
-        r[0] += pA; r[1] += pB; r[2] += fA; r[3] += fB;
+        r[0] += pA;
+        r[1] += pB;
+        r[2] += fA;
+        r[3] += fB;
     }
 
     // ═══════════════════════════════════════════════════════════════
     //  INTERNAL VIEW — Range Helpers (used by AzothALM + EngineViewer)
     // ═══════════════════════════════════════════════════════════════
 
-    function idleBalancesView(IERC20 _tokenA, IERC20 _tokenB, uint256 reservedA, uint256 reservedB)
-        external
-        view
-        returns (uint256 idleA, uint256 idleB)
-    {
+    /// @notice Returns token balances minus reserved (owed) amounts, for view calls
+    function idleBalancesView(IERC20 _tokenA, IERC20 _tokenB, uint256 reservedA, uint256 reservedB) external view returns (uint256 idleA, uint256 idleB) {
         uint256 balA = _tokenA.balanceOf(address(this));
         uint256 balB = _tokenB.balanceOf(address(this));
         idleA = balA > reservedA ? balA - reservedA : 0;
         idleB = balB > reservedB ? balB - reservedB : 0;
     }
 
-    function applyVaultFeeShare(
-        uint256 totalA,
-        uint256 totalB,
-        uint256 grossFeeA,
-        uint256 grossFeeB,
-        uint256 cdpFeeBps,
-        uint256 protocolFeeBps
-    ) external pure returns (uint256, uint256) {
+    /// @notice Adds the vault's share of pending fees (excluding CDP and protocol) to holdings
+    function applyVaultFeeShare(uint256 totalA, uint256 totalB, uint256 grossFeeA, uint256 grossFeeB, uint256 cdpFeeBps, uint256 protocolFeeBps)
+        external
+        pure
+        returns (uint256, uint256)
+    {
         uint256 vaultBps = 10000 - cdpFeeBps - protocolFeeBps;
         return (totalA + grossFeeA * vaultBps / 10000, totalB + grossFeeB * vaultBps / 10000);
     }
 
+    /// @notice Returns token amounts held in a specific Uniswap range position (view-only)
     function rangeTokensView(IUniswapV3Pool pool, int24 lower, int24 upper) external view returns (uint256 amountA, uint256 amountB) {
         if (lower == upper) return (0, 0);
         bytes32 key = keccak256(abi.encodePacked(address(this), lower, upper));
@@ -203,6 +211,7 @@ library AzothALMLib {
         (amountA, amountB) = positionTokens(pool, lower, upper, liquidity, false);
     }
 
+    /// @notice Computes tokenA/tokenB amounts for a given liquidity position at current price
     function positionTokens(IUniswapV3Pool pool, int24 lower, int24 upper, uint128 liquidity, bool roundUp)
         internal
         view
@@ -223,6 +232,7 @@ library AzothALMLib {
         }
     }
 
+    /// @notice Computes uncollected fees for a position without modifying state
     function pendingFees(IUniswapV3Pool pool, address owner, int24 lower, int24 upper) internal view returns (uint128 feeA, uint128 feeB) {
         bytes32 key = keccak256(abi.encodePacked(owner, lower, upper));
 
@@ -236,16 +246,12 @@ library AzothALMLib {
         }
     }
 
-    function grossPendingFees(
-        IUniswapV3Pool pool,
-        address owner,
-        int24 _wLower,
-        int24 _wUpper,
-        int24 _bLower,
-        int24 _bUpper,
-        int24 _lLower,
-        int24 _lUpper
-    ) external view returns (uint256 grossFeeA, uint256 grossFeeB) {
+    /// @notice Sums uncollected fees across all three ranges (wide, base, limit)
+    function grossPendingFees(IUniswapV3Pool pool, address owner, int24 _wLower, int24 _wUpper, int24 _bLower, int24 _bUpper, int24 _lLower, int24 _lUpper)
+        external
+        view
+        returns (uint256 grossFeeA, uint256 grossFeeB)
+    {
         if (_wLower != _wUpper) {
             (uint128 fA, uint128 fB) = pendingFees(pool, owner, _wLower, _wUpper);
             grossFeeA += uint256(fA);
@@ -267,19 +273,27 @@ library AzothALMLib {
     //  INTERNAL PURE — Range Building & Math
     // ═══════════════════════════════════════════════════════════════
 
+    /// @notice Computes wide, base, bid, and ask tick boundaries centered on the current tick
     function buildRanges(int24 currentTick, int24 tickSpacing, int24 wideRange, int24 baseRange, int24 limitRange, int24 maxTick)
         internal
         pure
         returns (RangeResult memory r)
     {
+        // Center on nearest aligned tick for symmetric price ranges.
+        // This ensures tickLower + tickUpper ≈ 2*currentTick, giving
+        // sqrtPriceLower * sqrtPriceUpper ≈ sqrtPriceCurrent² (equal value split).
+        int24 center = _alignNearest(currentTick, tickSpacing);
+
+        r.wL = _clamp(center - wideRange, maxTick);
+        r.wU = _clamp(center + wideRange, maxTick);
+
+        r.bL = _clamp(center - baseRange, maxTick);
+        r.bU = _clamp(center + baseRange, maxTick);
+
+        // Limit ranges must be strictly single-sided (no overlap with current price).
+        // Use floor/ceil to guarantee bid is entirely below and ask entirely above.
         int24 floor = _alignDown(currentTick, tickSpacing);
         int24 ceil = floor + tickSpacing;
-
-        r.wL = _clamp(floor - wideRange, maxTick);
-        r.wU = _clamp(ceil + wideRange, maxTick);
-
-        r.bL = _clamp(floor - baseRange, maxTick);
-        r.bU = _clamp(ceil + baseRange, maxTick);
 
         r.bidL = _clamp(floor - limitRange, maxTick);
         r.bidU = floor;
@@ -288,6 +302,7 @@ library AzothALMLib {
         r.askU = _clamp(ceil + limitRange, maxTick);
     }
 
+    /// @notice Returns the maximum mintable liquidity given available tokenA and tokenB
     function maxLiquidityFromTokens(int24 lower, int24 upper, uint256 availA, uint256 availB, uint160 sqrtPriceX96) internal pure returns (uint128) {
         uint160 sqrtA = TickMath.getSqrtRatioAtTick(lower);
         uint160 sqrtB = TickMath.getSqrtRatioAtTick(upper);
@@ -303,18 +318,31 @@ library AzothALMLib {
         }
     }
 
+    /// @notice Computes exact tokenB needed for a given tokenA, weighted across base and wide ranges
+    /// @dev Uses discrete Uniswap V3 liquidity math (matching _deployAll) to eliminate rounding dust.
+    function stableForVolatile(uint256 amountA, uint160 sqrtPriceX96, int24 center, int24 baseHalfWidth, int24 wideHalfWidth, uint256 wideWeightBps)
+        external
+        pure
+        returns (uint256)
+    {
+        uint256 baseWeight = 10_000 - wideWeightBps;
+        uint256 baseA = FullMath.mulDiv(amountA, baseWeight, 10_000);
+        uint256 wideA = amountA - baseA;
+
+        return _ratioB(baseA, sqrtPriceX96, center - baseHalfWidth, center + baseHalfWidth)
+            + _ratioB(wideA, sqrtPriceX96, center - wideHalfWidth, center + wideHalfWidth);
+    }
+
+    /// @notice Converts a tokenA amount to its equivalent tokenB value using the sqrt price
     function toValueB(uint256 amountA, uint160 sqrtPriceX96) external pure returns (uint256) {
-        return FullMath.mulDiv(
-            FullMath.mulDiv(amountA, uint256(sqrtPriceX96), Q96),
-            uint256(sqrtPriceX96),
-            Q96
-        );
+        return FullMath.mulDiv(FullMath.mulDiv(amountA, uint256(sqrtPriceX96), Q96), uint256(sqrtPriceX96), Q96);
     }
 
     // ═══════════════════════════════════════════════════════════════
     //  PRIVATE — Rebalancer Helpers
     // ═══════════════════════════════════════════════════════════════
 
+    /// @notice Checks cooldown, minimum tick movement, and TWAP deviation before rebalance
     function _validatePreconditions(ALMState storage s) private view {
         if (s.lastRebalanceAt > 0) {
             uint32 cooldown = s.config.rebalanceCooldownSeconds();
@@ -328,6 +356,7 @@ library AzothALMLib {
         _checkTwapDeviation(s);
     }
 
+    /// @notice Returns token amounts in a single Uniswap range position
     function _rangeTokens(ALMState storage s, int24 lower, int24 upper) private view returns (uint256 amountA, uint256 amountB) {
         if (lower == upper) return (0, 0);
         bytes32 key = keccak256(abi.encodePacked(address(this), lower, upper));
@@ -336,6 +365,7 @@ library AzothALMLib {
         (amountA, amountB) = positionTokens(s.uniPool, lower, upper, liquidity, false);
     }
 
+    /// @notice Returns available token balances after subtracting reserved fee amounts
     function _idleBalances(ALMState storage s) private view returns (uint256 idleA, uint256 idleB) {
         uint256 balA = s.tokenA.balanceOf(address(this));
         uint256 balB = s.tokenB.balanceOf(address(this));
@@ -347,6 +377,7 @@ library AzothALMLib {
         }
     }
 
+    /// @notice Burns proportional liquidity from one range and collects tokens plus fees
     function _withdrawRange(ALMState storage s, int24 lower, int24 upper, uint256 burnAmount, uint256 supply)
         private
         returns (uint256 posA, uint256 posB, uint256 feesA, uint256 feesB)
@@ -371,6 +402,7 @@ library AzothALMLib {
         }
     }
 
+    /// @notice Burns all liquidity from wide, base, and limit ranges and collects everything
     function _drainAll(ALMState storage s) private returns (uint256 collectedA, uint256 collectedB, uint256 feesA, uint256 feesB) {
         (uint256 cA, uint256 cB, uint256 fA, uint256 fB) = _drainRange(s, s.wLower, s.wUpper);
         collectedA += cA;
@@ -391,6 +423,7 @@ library AzothALMLib {
         feesB += fB;
     }
 
+    /// @notice Burns all liquidity from a single range and separates principal from fees
     function _drainRange(ALMState storage s, int24 lower, int24 upper) private returns (uint256 collectedA, uint256 collectedB, uint256 feesA, uint256 feesB) {
         if (lower == upper) return (0, 0, 0, 0);
         bytes32 key = keccak256(abi.encodePacked(address(this), lower, upper));
@@ -405,6 +438,7 @@ library AzothALMLib {
         }
     }
 
+    /// @notice Accrues CDP and protocol fee shares from collected trading fees
     function _splitFees(ALMState storage s, uint256 feesA, uint256 feesB) private {
         if (feesA == 0 && feesB == 0) return;
         uint16 cdpBps = s.config.cdpFeeShareBps();
@@ -415,6 +449,7 @@ library AzothALMLib {
         s.treasuryOwedB += uint128(FullMath.mulDiv(feesB, protocolBps, 10_000));
     }
 
+    /// @notice Builds new range boundaries from config and writes them to state with updated anchor
     function _buildAndSetRanges(ALMState storage s, int24 tick) private {
         int24 maxTick = s.maxUsableTick;
         int24 _anchorTick = s.anchorTick;
@@ -443,6 +478,7 @@ library AzothALMLib {
         s.lastRebalanceAt = uint48(block.timestamp);
     }
 
+    /// @notice Distributes idle tokens across base, wide, and limit ranges as Uniswap liquidity
     function _deployAll(ALMState storage s) private {
         if (s.wLower == s.wUpper && s.bLower == s.bUpper && s.lLower == s.lUpper) return;
 
@@ -450,46 +486,87 @@ library AzothALMLib {
         (uint256 availA, uint256 availB) = _idleBalances(s);
         if (availA == 0 && availB == 0) return;
 
+        uint256[4] memory budget; // [baseA, baseB, wideA, wideB]
+        {
+            uint256 baseWt = 10_000 - s.config.getPool(s.poolId).wideWeightBps;
+            budget[0] = FullMath.mulDiv(availA, baseWt, 10_000); // baseA
+            budget[2] = availA - budget[0]; // wideA
+
+            // Compute exact USDC each range needs from its WETH budget.
+            budget[1] = _ratioB(budget[0], sqrtPriceX96, s.bLower, s.bUpper); // baseB
+            budget[3] = _ratioB(budget[2], sqrtPriceX96, s.wLower, s.wUpper); // wideB
+
+            // If total exceeds available, scale down proportionally
+            uint256 totalNeededB = budget[1] + budget[3];
+            if (totalNeededB > availB && totalNeededB > 0) {
+                budget[1] = FullMath.mulDiv(availB, budget[1], totalNeededB);
+                budget[3] = availB - budget[1];
+            }
+            // Remaining availB beyond budget goes to limit range via remB
+        }
+
         uint256 remA = availA;
         uint256 remB = availB;
-        {
-            uint256 bw = 10_000 - s.config.getPool(s.poolId).wideWeightBps;
-            uint256 bA = FullMath.mulDiv(availA, bw, 10_000);
-            uint256 bB = FullMath.mulDiv(availB, bw, 10_000);
-            if (s.bLower != s.bUpper) {
-                (uint256 uA, uint256 uB) = _mintRange(s, s.bLower, s.bUpper, bA, bB, sqrtPriceX96);
-                remA -= uA;
-                remB -= uB;
-            }
+
+        if (s.bLower != s.bUpper) {
+            (uint256 uA, uint256 uB) = _mintRange(s, s.bLower, s.bUpper, budget[0], budget[1], sqrtPriceX96);
+            remA -= uA;
+            remB -= uB;
         }
-        {
-            uint256 uA;
-            uint256 uB;
-            if (s.wLower != s.wUpper && (remA > 0 || remB > 0)) {
-                (uA, uB) = _mintRange(s, s.wLower, s.wUpper, remA, remB, sqrtPriceX96);
-            }
-            if (s.lLower != s.lUpper && (remA - uA > 0 || remB - uB > 0)) {
-                _mintRange(s, s.lLower, s.lUpper, remA - uA, remB - uB, sqrtPriceX96);
-            }
+        if (s.wLower != s.wUpper && (remA > 0 || remB > 0)) {
+            uint256 wA = budget[2] > remA ? remA : budget[2];
+            uint256 wB = budget[3] > remB ? remB : budget[3];
+            (uint256 uA, uint256 uB) = _mintRange(s, s.wLower, s.wUpper, wA, wB, sqrtPriceX96);
+            remA -= uA;
+            remB -= uB;
+        }
+        if (s.lLower != s.lUpper && (remA > 0 || remB > 0)) {
+            (uint256 uA, uint256 uB) = _mintRange(s, s.lLower, s.lUpper, remA, remB, sqrtPriceX96);
+            remA -= uA;
+            remB -= uB;
         }
     }
 
+    /// @dev Compute exact tokenB that Uniswap will consume for a given tokenA budget.
+    ///      Mirrors _mintRange: compute liq from amountA, then derive amountB from that liq.
+    ///      Rounds DOWN so each range gets at most what it can consume, ensuring USDC
+    ///      is the bottleneck and excess WETH flows to the limit range (above tick).
+    function _ratioB(uint256 amountA, uint160 sqrtPriceX96, int24 lower, int24 upper) private pure returns (uint256) {
+        if (lower == upper || amountA == 0) return 0;
+        uint160 sqrtL = TickMath.getSqrtRatioAtTick(lower);
+        uint160 sqrtU = TickMath.getSqrtRatioAtTick(upper);
+
+        if (sqrtPriceX96 <= sqrtL) return 0;
+        if (sqrtPriceX96 >= sqrtU) return type(uint256).max;
+
+        uint128 liq = _liquidityForAmount0(sqrtPriceX96, sqrtU, amountA);
+        if (liq == 0) return 0;
+
+        return _getAmount1(sqrtL, sqrtPriceX96, liq, false);
+    }
+
+    /// @notice Mints maximum liquidity into a single range from available token budgets
     function _mintRange(ALMState storage s, int24 lower, int24 upper, uint256 availA, uint256 availB, uint160 sqrtPriceX96)
         private
         returns (uint256 usedA, uint256 usedB)
     {
         uint128 liq = maxLiquidityFromTokens(lower, upper, availA, availB, sqrtPriceX96);
         if (liq == 0) return (0, 0);
+
         (usedA, usedB) = s.uniPool.mint(address(this), lower, upper, liq, "");
     }
 
+    /// @notice Executes a token swap via an external router with slippage protection
     function _executeSwap(ALMState storage s, SwapInstruction calldata ix) private {
-        uint256 balBefore;
+        uint256 buyBalBefore;
+        uint256 sellBalBefore;
         if (ix.sellA) {
-            balBefore = s.tokenB.balanceOf(address(this));
+            sellBalBefore = s.tokenA.balanceOf(address(this));
+            buyBalBefore = s.tokenB.balanceOf(address(this));
             s.tokenA.forceApprove(ix.router, ix.sellAmount);
         } else {
-            balBefore = s.tokenA.balanceOf(address(this));
+            sellBalBefore = s.tokenB.balanceOf(address(this));
+            buyBalBefore = s.tokenA.balanceOf(address(this));
             s.tokenB.forceApprove(ix.router, ix.sellAmount);
         }
 
@@ -502,15 +579,21 @@ library AzothALMLib {
             s.tokenB.forceApprove(ix.router, 0);
         }
 
+        // Validate: sell side must not lose more than sellAmount
+        uint256 sold;
         uint256 received;
         if (ix.sellA) {
-            received = s.tokenB.balanceOf(address(this)) - balBefore;
+            sold = sellBalBefore - s.tokenA.balanceOf(address(this));
+            received = s.tokenB.balanceOf(address(this)) - buyBalBefore;
         } else {
-            received = s.tokenA.balanceOf(address(this)) - balBefore;
+            sold = sellBalBefore - s.tokenB.balanceOf(address(this));
+            received = s.tokenA.balanceOf(address(this)) - buyBalBefore;
         }
+        if (sold > ix.sellAmount) revert SwapFailed();
         if (received < ix.minReceived) revert SlippageSwap();
     }
 
+    /// @notice Reverts if spot price deviates too far from the TWAP
     function _checkTwapDeviation(ALMState storage s) private view {
         uint32 twapWindow = s.config.twapWindowSeconds();
         if (twapWindow == 0) return;
@@ -537,6 +620,7 @@ library AzothALMLib {
     //  PRIVATE — Tick & Range Math
     // ═══════════════════════════════════════════════════════════════
 
+    /// @notice Rounds a tick down to the nearest tick spacing boundary
     function _alignDown(int24 tick, int24 spacing) private pure returns (int24) {
         if (tick >= 0) {
             return (tick / spacing) * spacing;
@@ -545,12 +629,21 @@ library AzothALMLib {
         }
     }
 
+    /// @notice Rounds a tick to the nearest tick spacing boundary (floor or ceil)
+    function _alignNearest(int24 tick, int24 spacing) private pure returns (int24) {
+        int24 floor = _alignDown(tick, spacing);
+        int24 ceil = floor + spacing;
+        return (tick - floor <= ceil - tick) ? floor : ceil;
+    }
+
+    /// @notice Clamps a tick to the [-maxTick, maxTick] range
     function _clamp(int24 tick, int24 maxTick) private pure returns (int24) {
         if (tick < -maxTick) return -maxTick;
         if (tick > maxTick) return maxTick;
         return tick;
     }
 
+    /// @notice Calculates cumulative fee growth inside a tick range from global and outside values
     function _feeGrowthInside(IUniswapV3Pool pool, int24 lower, int24 upper) private view returns (uint256 fg0, uint256 fg1) {
         (, int24 currentTick,,,,,) = pool.slot0();
 
@@ -591,6 +684,7 @@ library AzothALMLib {
     //  PRIVATE — Uniswap V3 Token Math
     // ═══════════════════════════════════════════════════════════════
 
+    /// @notice Computes token0 amount for a given liquidity and sqrt price range
     function _getAmount0(uint160 sqrtLower, uint160 sqrtUpper, uint128 liquidity, bool roundUp) private pure returns (uint256) {
         if (sqrtLower > sqrtUpper) (sqrtLower, sqrtUpper) = (sqrtUpper, sqrtLower);
 
@@ -604,6 +698,7 @@ library AzothALMLib {
         }
     }
 
+    /// @notice Computes token1 amount for a given liquidity and sqrt price range
     function _getAmount1(uint160 sqrtLower, uint160 sqrtUpper, uint128 liquidity, bool roundUp) private pure returns (uint256) {
         if (sqrtLower > sqrtUpper) (sqrtLower, sqrtUpper) = (sqrtUpper, sqrtLower);
 
@@ -616,6 +711,7 @@ library AzothALMLib {
         }
     }
 
+    /// @notice Derives liquidity from a token0 amount and sqrt price bounds
     function _liquidityForAmount0(uint160 sqrtLower, uint160 sqrtUpper, uint256 amount0) private pure returns (uint128) {
         if (sqrtLower > sqrtUpper) (sqrtLower, sqrtUpper) = (sqrtUpper, sqrtLower);
 
@@ -623,6 +719,7 @@ library AzothALMLib {
         return uint128(FullMath.mulDiv(amount0, intermediate, uint256(sqrtUpper) - uint256(sqrtLower)));
     }
 
+    /// @notice Derives liquidity from a token1 amount and sqrt price bounds
     function _liquidityForAmount1(uint160 sqrtLower, uint160 sqrtUpper, uint256 amount1) private pure returns (uint128) {
         if (sqrtLower > sqrtUpper) (sqrtLower, sqrtUpper) = (sqrtUpper, sqrtLower);
 

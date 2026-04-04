@@ -277,6 +277,7 @@ abstract contract AzothTestBase is Test {
         config.setTreasury(deployer);
         config.setKeeper(keeper, true);
         config.setSwapRouter(SWAP_ROUTER, true);
+        vault.setSwapRouter(SWAP_ROUTER);
 
         vm.stopPrank();
     }

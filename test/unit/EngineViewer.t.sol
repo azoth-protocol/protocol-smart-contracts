@@ -279,6 +279,8 @@ contract EngineViewerTest is AzothTestBase {
     }
 
     function test_treasuryOwedFees_increaseAfterRebalance() public {
+        vm.prank(deployer);
+        config.setProtocolFeeShareBps(500);
         _generateFees(1_000_000e6);
         _pumpPrice(5_000_000e6);
         vm.warp(block.timestamp + 7200);

@@ -69,6 +69,7 @@ library UniV3Math {
 
     // ──────────────────── Internal helpers ────────────────────
 
+    /// @notice Calculates token0 amount from liquidity and sqrt price range
     function _getAmount0(uint160 sqrtLower, uint160 sqrtUpper, uint128 liquidity) private pure returns (uint256) {
         if (sqrtLower > sqrtUpper) (sqrtLower, sqrtUpper) = (sqrtUpper, sqrtLower);
         uint256 numerator = uint256(liquidity) << 96;
@@ -76,22 +77,26 @@ library UniV3Math {
         return FullMath.mulDiv(numerator, diff, uint256(sqrtUpper)) / uint256(sqrtLower);
     }
 
+    /// @notice Calculates token1 amount from liquidity and sqrt price range
     function _getAmount1(uint160 sqrtLower, uint160 sqrtUpper, uint128 liquidity) private pure returns (uint256) {
         if (sqrtLower > sqrtUpper) (sqrtLower, sqrtUpper) = (sqrtUpper, sqrtLower);
         return FullMath.mulDiv(uint256(liquidity), uint256(sqrtUpper) - uint256(sqrtLower), Q96);
     }
 
+    /// @notice Derives liquidity from a token0 amount and sqrt price range
     function _liquidityForAmount0(uint160 sqrtLower, uint160 sqrtUpper, uint256 amount0) private pure returns (uint128) {
         if (sqrtLower > sqrtUpper) (sqrtLower, sqrtUpper) = (sqrtUpper, sqrtLower);
         uint256 intermediate = FullMath.mulDiv(uint256(sqrtLower), uint256(sqrtUpper), Q96);
         return uint128(FullMath.mulDiv(amount0, intermediate, uint256(sqrtUpper) - uint256(sqrtLower)));
     }
 
+    /// @notice Derives liquidity from a token1 amount and sqrt price range
     function _liquidityForAmount1(uint160 sqrtLower, uint160 sqrtUpper, uint256 amount1) private pure returns (uint128) {
         if (sqrtLower > sqrtUpper) (sqrtLower, sqrtUpper) = (sqrtUpper, sqrtLower);
         return uint128(FullMath.mulDiv(amount1, Q96, uint256(sqrtUpper) - uint256(sqrtLower)));
     }
 
+    /// @notice Computes fee growth inside a tick range from global and outside values
     function _feeGrowthInside(IUniswapV3Pool pool, int24 lower, int24 upper) private view returns (uint256 fg0, uint256 fg1) {
         (, int24 currentTick,,,,,) = pool.slot0();
         uint256 feeGrowthGlobal0 = pool.feeGrowthGlobal0X128();

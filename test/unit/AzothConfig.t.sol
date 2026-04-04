@@ -24,16 +24,16 @@ contract AzothConfigTest is AzothTestBase {
 
     function test_config_initialize_defaultParams() public view {
         assertEq(config.cdpFeeShareBps(), 1000);
-        assertEq(config.protocolFeeShareBps(), 500);
-        assertEq(config.liquidationThresholdBps(), 12000);
+        assertEq(config.protocolFeeShareBps(), 0);
+        assertEq(config.liquidationThresholdBps(), 10300);
         assertEq(config.liquidationBonusBps(), 500);
         assertEq(config.maxLiquidationCloseBps(), 5000);
         assertEq(config.rebalanceCooldownSeconds(), 3600);
         assertEq(config.twapWindowSeconds(), 1800);
         assertEq(config.maxTwapDeviationTicks(), 500);
-        assertEq(config.minTickMovement(), 100);
+        assertEq(config.minTickMovement(), 10);
         assertEq(config.maxSwapSlippageBps(), 100);
-        assertEq(config.maxUtilizationBps(), 9000);
+        assertEq(config.maxUtilizationBps(), 10000);
     }
 
     // ═══════════════════════════════════════════════════════════════
@@ -86,7 +86,7 @@ contract AzothConfigTest is AzothTestBase {
     function test_config_setLiquidationThresholdBps_emitsEvent() public {
         vm.prank(deployer);
         vm.expectEmit(true, false, false, true);
-        emit IAzothConfig.ParamUpdated("liquidationThresholdBps", 12000, 15000);
+        emit IAzothConfig.ParamUpdated("liquidationThresholdBps", 10300, 15000);
         config.setLiquidationThresholdBps(15000);
     }
 
@@ -339,7 +339,7 @@ contract AzothConfigTest is AzothTestBase {
     function test_config_setProtocolFeeShareBps_emitsEvent() public {
         vm.prank(deployer);
         vm.expectEmit(true, false, false, true);
-        emit IAzothConfig.ParamUpdated("protocolFeeShareBps", 500, 2000);
+        emit IAzothConfig.ParamUpdated("protocolFeeShareBps", 0, 2000);
         config.setProtocolFeeShareBps(2000);
     }
 
@@ -612,7 +612,7 @@ contract AzothConfigTest is AzothTestBase {
     function test_config_setMinTickMovement_emitsEvent() public {
         vm.prank(deployer);
         vm.expectEmit(true, false, false, true);
-        emit IAzothConfig.ParamUpdated("minTickMovement", uint256(uint24(int24(100))), uint256(uint24(int24(200))));
+        emit IAzothConfig.ParamUpdated("minTickMovement", uint256(uint24(int24(10))), uint256(uint24(int24(200))));
         config.setMinTickMovement(200);
     }
 
@@ -694,7 +694,7 @@ contract AzothConfigTest is AzothTestBase {
     function test_config_setMaxUtilizationBps_emitsEvent() public {
         vm.prank(deployer);
         vm.expectEmit(true, false, false, true);
-        emit IAzothConfig.ParamUpdated("maxUtilizationBps", 9000, 9500);
+        emit IAzothConfig.ParamUpdated("maxUtilizationBps", 10000, 9500);
         config.setMaxUtilizationBps(9500);
     }
 

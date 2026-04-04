@@ -46,6 +46,12 @@ library EngineRangesTestHelper {
         }
     }
 
+    function alignNearest(int24 tick, int24 spacing) internal pure returns (int24) {
+        int24 floor = alignDown(tick, spacing);
+        int24 ceil = floor + spacing;
+        return (tick - floor <= ceil - tick) ? floor : ceil;
+    }
+
     function clamp(int24 tick, int24 maxTick) internal pure returns (int24) {
         if (tick < -maxTick) return -maxTick;
         if (tick > maxTick) return maxTick;
@@ -136,11 +142,10 @@ contract EngineRangesTest is AzothTestBase {
         AzothALMLib.RangeResult memory r =
             harness.buildRanges(currentTick, TICK_SPACING, WIDE_RANGE_TICKS, BASE_RANGE_TICKS, LIMIT_RANGE_TICKS, TickMath.MAX_TICK);
 
-        int24 floor = EngineRangesTestHelper.alignDown(currentTick, TICK_SPACING);
-        int24 ceil = floor + TICK_SPACING;
+        int24 center = EngineRangesTestHelper.alignNearest(currentTick, TICK_SPACING);
 
-        assertEq(r.wL, floor - WIDE_RANGE_TICKS);
-        assertEq(r.wU, ceil + WIDE_RANGE_TICKS);
+        assertEq(r.wL, center - WIDE_RANGE_TICKS);
+        assertEq(r.wU, center + WIDE_RANGE_TICKS);
     }
 
     function test_buildRanges_correctBaseBoundaries() public view {
@@ -148,11 +153,10 @@ contract EngineRangesTest is AzothTestBase {
         AzothALMLib.RangeResult memory r =
             harness.buildRanges(currentTick, TICK_SPACING, WIDE_RANGE_TICKS, BASE_RANGE_TICKS, LIMIT_RANGE_TICKS, TickMath.MAX_TICK);
 
-        int24 floor = EngineRangesTestHelper.alignDown(currentTick, TICK_SPACING);
-        int24 ceil = floor + TICK_SPACING;
+        int24 center = EngineRangesTestHelper.alignNearest(currentTick, TICK_SPACING);
 
-        assertEq(r.bL, floor - BASE_RANGE_TICKS);
-        assertEq(r.bU, ceil + BASE_RANGE_TICKS);
+        assertEq(r.bL, center - BASE_RANGE_TICKS);
+        assertEq(r.bU, center + BASE_RANGE_TICKS);
     }
 
     function test_buildRanges_correctLimitBid() public view {
@@ -162,7 +166,7 @@ contract EngineRangesTest is AzothTestBase {
 
         int24 floor = EngineRangesTestHelper.alignDown(currentTick, TICK_SPACING);
 
-        // bid: [floor - limitRange, floor]
+        // bid: [floor - limitRange, floor] — strictly below current price
         assertEq(r.bidL, floor - LIMIT_RANGE_TICKS);
         assertEq(r.bidU, floor);
     }
@@ -175,7 +179,7 @@ contract EngineRangesTest is AzothTestBase {
         int24 floor = EngineRangesTestHelper.alignDown(currentTick, TICK_SPACING);
         int24 ceil = floor + TICK_SPACING;
 
-        // ask: [ceil, ceil + limitRange]
+        // ask: [ceil, ceil + limitRange] — strictly above current price
         assertEq(r.askL, ceil);
         assertEq(r.askU, ceil + LIMIT_RANGE_TICKS);
     }
@@ -203,11 +207,11 @@ contract EngineRangesTest is AzothTestBase {
     function test_buildRanges_atZeroTick() public view {
         AzothALMLib.RangeResult memory r = harness.buildRanges(0, TICK_SPACING, WIDE_RANGE_TICKS, BASE_RANGE_TICKS, LIMIT_RANGE_TICKS, TickMath.MAX_TICK);
 
-        // floor = 0, ceil = 10
+        // center = alignNearest(0, 10) = 0, floor = 0, ceil = 10
         assertEq(r.wL, 0 - WIDE_RANGE_TICKS);
-        assertEq(r.wU, TICK_SPACING + WIDE_RANGE_TICKS);
+        assertEq(r.wU, 0 + WIDE_RANGE_TICKS);
         assertEq(r.bL, 0 - BASE_RANGE_TICKS);
-        assertEq(r.bU, TICK_SPACING + BASE_RANGE_TICKS);
+        assertEq(r.bU, 0 + BASE_RANGE_TICKS);
         assertEq(r.bidL, 0 - LIMIT_RANGE_TICKS);
         assertEq(r.bidU, int24(0));
         assertEq(r.askL, TICK_SPACING);
@@ -407,11 +411,11 @@ contract EngineRangesTest is AzothTestBase {
         // Read the pool entry to get the ALM ranges
         IAzothConfig.PoolEntry memory p = config.getPool(poolId);
         (, int24 currentTick,,,,,) = pool.slot0();
-        int24 floor = EngineRangesTestHelper.alignDown(currentTick, p.tickSpacing);
+        int24 center = EngineRangesTestHelper.alignNearest(currentTick, p.tickSpacing);
 
         // Check wide range fees (ALM is the position owner)
-        int24 wideLower = floor - p.wideRangeTicks;
-        int24 wideUpper = floor + p.tickSpacing + p.wideRangeTicks;
+        int24 wideLower = center - p.wideRangeTicks;
+        int24 wideUpper = center + p.wideRangeTicks;
 
         (uint128 feeA, uint128 feeB) = harness.pendingFees(pool, address(alm), wideLower, wideUpper);
 

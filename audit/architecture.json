@@ -1,0 +1,36 @@
+{
+  "title": "Azoth Protocol Architecture",
+  "nodes": [
+    {"id": "user", "label": "User", "subtitle": "LP / Borrower", "type": "actor", "row": 0},
+    {"id": "keeper", "label": "Keeper", "subtitle": "Rebalancer / Harvester", "type": "actor", "row": 0},
+    {"id": "admin", "label": "Admin", "subtitle": "Treasury / ADMIN_ROLE", "type": "actor", "row": 0},
+    {"id": "liquidator", "label": "Liquidator", "subtitle": "Debt Repayer", "type": "actor", "row": 0},
+    {"id": "hub", "label": "AzothHub", "subtitle": "User Router", "type": "protocol", "row": 1},
+    {"id": "config", "label": "AzothConfig", "subtitle": "Registry", "type": "protocol", "row": 1},
+    {"id": "vault", "label": "AzothVault", "subtitle": "Leveraged Vault", "type": "protocol", "row": 2},
+    {"id": "alm", "label": "AzothALM", "subtitle": "LP Engine", "type": "protocol", "row": 3},
+    {"id": "cdp", "label": "AzothCDP", "subtitle": "Lending Pool", "type": "protocol", "row": 2},
+    {"id": "lens", "label": "Lens + Viewers", "subtitle": "AzothLens / EngineViewer / HubViewer / LendingViewer", "type": "protocol", "row": 1},
+    {"id": "unipool", "label": "Uniswap V3 Pool", "subtitle": "Concentrated Liquidity", "type": "external", "row": 4},
+    {"id": "chainlink", "label": "Chainlink", "subtitle": "Price Feeds", "type": "external", "row": 4}
+  ],
+  "edges": [
+    {"from": "user", "to": "hub", "label": "open / close / topUp"},
+    {"from": "liquidator", "to": "hub", "label": "liquidate"},
+    {"from": "keeper", "to": "alm", "label": "rebalance"},
+    {"from": "admin", "to": "config", "label": "set params"},
+    {"from": "hub", "to": "vault", "label": "depositFor / withdrawFor"},
+    {"from": "hub", "to": "config", "label": "read pool config"},
+    {"from": "vault", "to": "alm", "label": "addLiquidity / removeLiquidity"},
+    {"from": "vault", "to": "cdp", "label": "openDebt / settleDebt"},
+    {"from": "cdp", "to": "alm", "label": "drainCdpFees"},
+    {"from": "alm", "to": "unipool", "label": "mint / burn / collect"},
+    {"from": "vault", "to": "chainlink", "label": "read prices"},
+    {"from": "cdp", "to": "chainlink", "label": "read prices"}
+  ],
+  "groups": [
+    {"label": "Core Engine", "nodes": ["alm"]},
+    {"label": "Lending & Vault", "nodes": ["vault", "cdp"]},
+    {"label": "Entry & Config", "nodes": ["hub", "config", "lens"]}
+  ]
+}

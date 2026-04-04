@@ -24,12 +24,20 @@ interface IAzothVault {
     function liquidateFor(address user, address liquidator, uint256 repayAmount) external returns (uint256 almSeized);
 
     // ─── Views ───────────────────────────────────────────────
+    /// @notice Returns the vault's total net assets denominated in the volatile token
     function totalAssets() external view returns (uint256);
+    /// @notice Returns the price of one vault share in WAD
     function sharePrice() external view returns (uint256);
+    /// @notice Estimates shares minted for a given volatile deposit
     function previewDeposit(uint256 volatileAmount) external view returns (uint256 shares);
+    /// @notice Estimates volatile tokens returned for burning shares
     function previewWithdraw(uint256 shares) external view returns (uint256 volatileOut);
+    /// @notice Returns the total ALM tokens locked as collateral
     function totalCollateralALM() external view returns (uint256);
+    /// @notice Returns the total stable debt owed by the vault
     function totalDebtStable() external view returns (uint256);
+    /// @notice Returns the vault's aggregate health factor
     function healthFactor() external view returns (uint256);
+    /// @notice Returns the pool ID this vault is associated with
     function poolId() external view returns (bytes32);
 }

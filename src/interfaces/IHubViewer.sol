@@ -39,11 +39,18 @@ interface IHubViewer {
         int256 pnlVsHolding;
     }
 
+    /// @notice Returns enriched stake views for all pools where the user has a position
     function allStakes(address user) external view returns (StakeView[] memory);
+    /// @notice Returns a detailed stake view for a specific user and pool
     function stakeDetails(address user, bytes32 poolId) external view returns (StakeView memory);
+    /// @notice Checks whether a user has an active position in a given pool
     function hasPosition(address user, bytes32 poolId) external view returns (bool);
+    /// @notice Simulates opening a position and returns estimated borrow, shares, CR, and liquidation price
     function previewOpen(bytes32 poolId, uint256 volatileAmount) external view returns (OpenPreview memory);
+    /// @notice Simulates closing a position and returns estimated volatile back, debt, and PnL
     function previewClose(address user, bytes32 poolId) external view returns (ClosePreview memory);
+    /// @notice Returns total volatile deposited across all users in a pool
     function poolVolatileDeposited(bytes32 poolId) external view returns (uint256);
+    /// @notice Returns the number of active users in a pool
     function poolActiveUsers(bytes32 poolId) external view returns (uint256);
 }

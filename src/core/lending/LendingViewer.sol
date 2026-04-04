@@ -19,6 +19,7 @@ contract LendingViewer is ILendingViewer {
     IAzothConfig public immutable config;
     bytes32 public immutable poolId;
 
+    /// @notice Deploy the viewer with references to the CDP, config, and pool
     constructor(address _lending, address _config, bytes32 _poolId) {
         lending = IAzothCDP(_lending);
         config = IAzothConfig(_config);
@@ -62,6 +63,7 @@ contract LendingViewer is ILendingViewer {
 
     // ── Share pricing ──────────────────────────────────────
 
+    /// @notice Return the price of one vault share in stable token units
     function sharePrice() external view override returns (uint256) {
         uint256 supply = IERC20(address(lending)).totalSupply();
         uint8 dec = _stableDecimals();
@@ -70,34 +72,41 @@ contract LendingViewer is ILendingViewer {
         return lending.totalAssets() * unit / supply;
     }
 
+    /// @notice Return total assets backing the lending vault
     function poolTotalAssets() external view override returns (uint256) {
         return lending.totalAssets();
     }
 
     // ── Pool state ─────────────────────────────────────────
 
+    /// @notice Return stablecoins available for new borrows
     function availableToBorrow() external view override returns (uint256) {
         return lending.poolAvailable();
     }
 
+    /// @notice Return current pool utilization in basis points
     function utilizationBps() external view override returns (uint256) {
         uint256 deposits = lending.poolDeposits();
         if (deposits == 0) return 0;
         return lending.poolBorrowed() * 10000 / deposits;
     }
 
+    /// @notice Return total stablecoins deposited by liquidity providers
     function totalSupplied() external view override returns (uint256) {
         return lending.poolDeposits();
     }
 
+    /// @notice Return total stablecoins currently lent out
     function totalBorrowed() external view override returns (uint256) {
         return lending.poolBorrowed();
     }
 
+    /// @notice Return total ALM tokens locked as collateral
     function totalCollateral() external view override returns (uint256) {
         return lending.totalCollateralALM();
     }
 
+    /// @notice Return USD value of all locked collateral (WAD)
     function totalCollateralValueUSD() external view override returns (uint256) {
         IAzothConfig.PoolEntry memory pool = config.getPool(poolId);
         uint256 almPrice = _almPriceWAD(pool);
@@ -106,15 +115,18 @@ contract LendingViewer is ILendingViewer {
         return collateral * almPrice / 1e18;
     }
 
+    /// @notice Return cumulative stable fees earned from CDP operations
     function cumulativeFeesEarned() external view override returns (uint256) {
         return lending.earnedFeesStable();
     }
 
+    /// @notice Return pending unharvested fees from the ALM (stub, returns zeros)
     function unharvestableFees() external pure override returns (uint256 valueA, uint256 valueB, uint256 valueUSD) {
         // Not implemented — would require reading pending ALM fees
         return (0, 0, 0);
     }
 
+    /// @notice Return active debt count (stub, returns zero without enumeration)
     function activeDebtCount() external pure override returns (uint256) {
         // Not trackable from viewer without enumeration support in CDP
         return 0;
@@ -122,12 +134,14 @@ contract LendingViewer is ILendingViewer {
 
     // ── Per-user (supplier) ────────────────────────────────
 
+    /// @notice Preview how many stablecoins a share amount would redeem for
     function previewRedeem(uint256 shares) external view override returns (uint256 usdc) {
         uint256 supply = IERC20(address(lending)).totalSupply();
         if (supply == 0) return 0;
         return shares * lending.totalAssets() / supply;
     }
 
+    /// @notice Preview how many shares a stable deposit would mint
     function previewSupply(uint256 usdc) external view override returns (uint256 shares) {
         uint256 assets = lending.totalAssets();
         if (assets == 0) return usdc; // 1:1 when empty
@@ -137,6 +151,7 @@ contract LendingViewer is ILendingViewer {
 
     // ── Per-user (borrower) ────────────────────────────────
 
+    /// @notice Return full debt position details including health factor and liquidation status
     function debtPosition(address user)
         external
         view
@@ -176,6 +191,7 @@ contract LendingViewer is ILendingViewer {
         }
     }
 
+    /// @notice Return the volatile token price at which the user becomes liquidatable
     function liquidationTriggerPrice(address user) external view override returns (uint256 priceUSD) {
         (uint256 collateralALM, uint256 owedStable) = _readDebt(user);
         if (collateralALM == 0) return type(uint256).max;
@@ -213,6 +229,7 @@ contract LendingViewer is ILendingViewer {
         priceUSD = neededFromVolatile * volPrice / volPortion;
     }
 
+    /// @notice Return the max stable amount a liquidator can repay for this user
     function maxRepayableForLiquidation(address user) external view override returns (uint256) {
         (, uint256 owedStable) = _readDebt(user);
         if (owedStable == 0) return 0;
@@ -225,12 +242,14 @@ contract LendingViewer is ILendingViewer {
         return owedStable * uint256(maxCloseBps) / 10000;
     }
 
+    /// @notice Return a borrower's net equity in USD (WAD)
     function borrowerEquityUSD(address user) external view override returns (uint256) {
         (, uint256 collateralValueUSD,, uint256 owedValueUSD,,,) = this.debtPosition(user);
         if (collateralValueUSD <= owedValueUSD) return 0;
         return collateralValueUSD - owedValueUSD;
     }
 
+    /// @notice Return a borrower's net equity denominated in volatile token units
     function borrowerEquityInVolatile(address user) external view override returns (uint256) {
         (, uint256 collateralValueUSD,, uint256 owedValueUSD,,,) = this.debtPosition(user);
         if (collateralValueUSD <= owedValueUSD) return 0;

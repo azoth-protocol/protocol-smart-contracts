@@ -46,12 +46,13 @@ library LendingCore {
 
     // ─── openDebt ────────────────────────────────────────────────────
 
+    /// @notice Issue stable debt to a user, enforcing pool availability and max utilization
     function openDebt(CDPState storage s, mapping(address => DebtEntry) storage debts, address user, uint256 stableAmount) external {
         if (stableAmount == 0) revert ZeroAmount();
         if (s.poolAvailable < stableAmount) revert InsufficientPool();
 
         uint24 maxUtil = s.config.maxUtilizationBps();
-        if ((s.poolBorrowed + stableAmount) * 10000 / s.poolDeposits > maxUtil) revert MaxUtilization();
+        if (s.poolDeposits == 0 || (s.poolBorrowed + stableAmount) * 10000 / s.poolDeposits > maxUtil) revert MaxUtilization();
 
         s.poolBorrowed += stableAmount;
         s.poolAvailable -= stableAmount;
@@ -65,6 +66,7 @@ library LendingCore {
 
     // ─── lockCollateral ──────────────────────────────────────────────
 
+    /// @notice Pull ALM tokens from caller and add them as collateral for the user
     function lockCollateral(CDPState storage s, mapping(address => DebtEntry) storage debts, address user, uint256 almAmount) external {
         if (almAmount == 0) revert ZeroAmount();
 
@@ -73,11 +75,23 @@ library LendingCore {
         debts[user].collateralALM += almAmount;
         s.totalCollateralALM += almAmount;
 
+        // After locking, ensure the position is above the liquidation threshold
+        DebtEntry storage d = debts[user];
+        if (d.owedStable > 0) {
+            IAzothConfig.PoolEntry memory p = s.config.getPool(s.poolId);
+            uint256 almPrice = _computeALMPrice(s, p);
+            uint256 stablePrice = PriceFetcher.readUSD(p.feedStable);
+            uint24 liqThreshold = s.config.liquidationThresholdBps();
+            uint256 hf = LendingAccounting.computeHealthFactor(d.collateralALM, almPrice, d.owedStable, stablePrice, s.stableDecimals, liqThreshold);
+            if (hf < 1e18) revert Undercollateralized();
+        }
+
         emit IAzothCDP.CollateralLocked(user, almAmount, debts[user].collateralALM);
     }
 
     // ─── settleDebt ──────────────────────────────────────────────────
 
+    /// @notice Accept stable repayment from caller and reduce the user's outstanding debt
     function settleDebt(CDPState storage s, mapping(address => DebtEntry) storage debts, address user, uint256 stableAmount) external {
         uint256 owed = debts[user].owedStable;
         if (stableAmount > owed) stableAmount = owed;
@@ -95,6 +109,7 @@ library LendingCore {
 
     // ─── unlockCollateral ────────────────────────────────────────────
 
+    /// @notice Release ALM collateral to the caller, reverting if the position becomes unhealthy
     function unlockCollateral(CDPState storage s, mapping(address => DebtEntry) storage debts, address user, uint256 almAmount) external {
         DebtEntry storage d = debts[user];
         if (almAmount > d.collateralALM) revert ExceedsCollateral();
@@ -111,6 +126,7 @@ library LendingCore {
         emit IAzothCDP.CollateralUnlocked(user, almAmount, d.collateralALM);
     }
 
+    /// @notice Verify the caller is authorized and the position stays healthy after unlock
     function _checkUnlockAuth(CDPState storage s, DebtEntry storage d, uint256 almAmount) private view {
         IAzothConfig.PoolEntry memory p = s.config.getPool(s.poolId);
         bool isAuthorized = msg.sender == s.config.hub() || msg.sender == p.vault;
@@ -129,6 +145,7 @@ library LendingCore {
 
     // ─── boostCollateral ─────────────────────────────────────────────
 
+    /// @notice Mint ALM from a token pair deposit and add it as collateral for the user
     function boostCollateral(CDPState storage s, mapping(address => DebtEntry) storage debts, address user, uint256 amtA, uint256 amtB)
         external
         returns (uint256 almMinted)
@@ -154,6 +171,7 @@ library LendingCore {
 
     // ─── seize (liquidation) ─────────────────────────────────────────
 
+    /// @notice Liquidate an undercollateralized position: accept repayment and seize ALM with bonus
     function seize(CDPState storage s, mapping(address => DebtEntry) storage debts, address user, uint256 repayAmount) external returns (uint256 almTaken) {
         DebtEntry storage d = debts[user];
         uint256 collateral = d.collateralALM;
@@ -213,7 +231,8 @@ library LendingCore {
             uint256 badDebt = d.owedStable;
             uint256 fromFees = badDebt > s.earnedFeesStable ? s.earnedFeesStable : badDebt;
             s.earnedFeesStable -= fromFees;
-            s.poolDeposits -= (badDebt - fromFees);
+            uint256 depositLoss = badDebt - fromFees;
+            s.poolDeposits -= depositLoss > s.poolDeposits ? s.poolDeposits : depositLoss;
             s.poolBorrowed -= badDebt;
             s.totalOwedStable -= badDebt;
             d.owedStable = 0;

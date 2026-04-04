@@ -28,6 +28,7 @@ library HubActions {
 
     // ─── open ──────────────────────────────────────────────────────────
 
+    /// @notice Opens a new position: pulls volatile from user, deposits into vault, records stake
     function open(
         HubState storage s,
         mapping(address => mapping(bytes32 => IAzothHub.Stake)) storage stakes,
@@ -63,6 +64,7 @@ library HubActions {
 
     // ─── close ─────────────────────────────────────────────────────────
 
+    /// @notice Closes a position: withdraws all vault shares and returns volatile to the user
     function close(
         HubState storage s,
         mapping(address => mapping(bytes32 => IAzothHub.Stake)) storage stakes,
@@ -94,6 +96,7 @@ library HubActions {
 
     // ─── reduce ────────────────────────────────────────────────────────
 
+    /// @notice Partially reduces a position by removing shares and returning proportional volatile
     function reduce(
         HubState storage s,
         mapping(address => mapping(bytes32 => IAzothHub.Stake)) storage stakes,
@@ -123,6 +126,7 @@ library HubActions {
 
     // ─── topUp ─────────────────────────────────────────────────────────
 
+    /// @notice Adds volatile and/or stable tokens to an existing position as extra collateral
     function topUp(HubState storage s, mapping(address => mapping(bytes32 => IAzothHub.Stake)) storage stakes, bytes32 poolId, uint256 amountA, uint256 amountB)
         external
     {
@@ -143,11 +147,22 @@ library HubActions {
 
         vault.topUpFor(msg.sender, amountA, amountB);
 
+        // Refund any excess tokens the vault returned (ratio adjustment)
+        if (amountA > 0) {
+            uint256 excessA = IERC20(pool.volatile).balanceOf(address(this));
+            if (excessA > 0) IERC20(pool.volatile).safeTransfer(msg.sender, excessA);
+        }
+        if (amountB > 0) {
+            uint256 excessB = IERC20(pool.stable).balanceOf(address(this));
+            if (excessB > 0) IERC20(pool.stable).safeTransfer(msg.sender, excessB);
+        }
+
         emit IAzothHub.CollateralBoosted(msg.sender, poolId, amountA, amountB, 0);
     }
 
     // ─── payDown ───────────────────────────────────────────────────────
 
+    /// @notice Repays stable debt on a position by pulling stables from the user
     function payDown(HubState storage s, mapping(address => mapping(bytes32 => IAzothHub.Stake)) storage stakes, bytes32 poolId, uint256 stableAmount)
         external
     {
@@ -167,6 +182,7 @@ library HubActions {
 
     // ─── liquidate ─────────────────────────────────────────────────────
 
+    /// @notice Liquidates an undercollateralized user: repays debt with caller's stables, seizes ALM collateral
     function liquidate(
         HubState storage s,
         mapping(address => mapping(bytes32 => IAzothHub.Stake)) storage stakes,

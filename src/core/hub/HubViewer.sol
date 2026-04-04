@@ -16,11 +16,13 @@ contract HubViewer is IHubViewer {
     IAzothHub public immutable hub;
     IAzothConfig public immutable config;
 
+    /// @notice Deploys the viewer with references to the hub and config contracts
     constructor(address _hub, address _config) {
         hub = IAzothHub(_hub);
         config = IAzothConfig(_config);
     }
 
+    /// @notice Returns enriched stake views for all pools where the user has an active position
     function allStakes(address user) external view override returns (StakeView[] memory) {
         bytes32[] memory pools = config.getAllPoolIds();
         uint256 len = pools.length;
@@ -48,15 +50,18 @@ contract HubViewer is IHubViewer {
         return result;
     }
 
+    /// @notice Returns a detailed stake view for a specific user and pool
     function stakeDetails(address user, bytes32 poolId) external view override returns (StakeView memory) {
         return _buildStakeView(user, poolId);
     }
 
+    /// @notice Checks whether a user has an active position in a given pool
     function hasPosition(address user, bytes32 poolId) external view override returns (bool) {
         (uint256 dep,,) = hub.stakes(user, poolId);
         return dep > 0;
     }
 
+    /// @notice Simulates opening a position and returns estimated borrow, shares, CR, and liquidation price
     function previewOpen(bytes32 poolId, uint256 volatileAmount) external view override returns (OpenPreview memory) {
         IAzothConfig.PoolEntry memory p = config.getPool(poolId);
         IAzothVault vault = IAzothVault(p.vault);
@@ -80,6 +85,7 @@ contract HubViewer is IHubViewer {
         return OpenPreview(borrowStable, estShares, crBps, liqPrice);
     }
 
+    /// @notice Simulates closing a position and returns estimated volatile back, debt, and PnL
     function previewClose(address user, bytes32 poolId) external view override returns (ClosePreview memory) {
         (uint256 dep, uint256 shares,) = hub.stakes(user, poolId);
         if (shares == 0) return ClosePreview(0, 0, 0, 0, 0, 0);
@@ -103,14 +109,17 @@ contract HubViewer is IHubViewer {
         return ClosePreview(shares, estVolatileBack, 0, debt, estVolatileBack, pnl);
     }
 
+    /// @notice Returns the total volatile tokens deposited across all users in a pool
     function poolVolatileDeposited(bytes32 poolId) external view override returns (uint256) {
         return hub.poolTotalDepositsVolatile(poolId);
     }
 
+    /// @notice Returns the number of active users with positions in a pool
     function poolActiveUsers(bytes32 poolId) external view override returns (uint256) {
         return hub.poolUserCount(poolId);
     }
 
+    /// @notice Builds a full StakeView with prices, equity, health factor, and PnL for a user position
     function _buildStakeView(address user, bytes32 poolId) internal view returns (StakeView memory v) {
         (uint256 dep, uint256 shares, uint48 opened) = hub.stakes(user, poolId);
         IAzothConfig.PoolEntry memory p = config.getPool(poolId);

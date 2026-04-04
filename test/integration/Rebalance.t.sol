@@ -65,6 +65,9 @@ contract RebalanceTest is AzothTestBase {
     function test_passiveRebalance_collectsAndSplitsFees() public {
         _bootstrapPoolWithPosition();
 
+        vm.prank(deployer);
+        config.setProtocolFeeShareBps(500);
+
         // Generate trading fees
         _generateFees(300_000e6);
 

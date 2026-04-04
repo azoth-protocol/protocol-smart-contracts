@@ -25,6 +25,9 @@ contract AzothCDP is Initializable, ERC4626Upgradeable, ReentrancyGuardUpgradeab
     error InsufficientAvailable();
 
     // ─── Storage ─────────────────────────────────────────────────────
+
+    bytes32 private constant CDP_STATE_SLOT = keccak256("azoth.cdp.state");
+
     IAzothConfig public config;
     bytes32 public poolId;
     IAzothALM public engine;
@@ -35,19 +38,21 @@ contract AzothCDP is Initializable, ERC4626Upgradeable, ReentrancyGuardUpgradeab
     uint256 public override poolBorrowed;
     uint256 public override poolAvailable;
     uint256 public override earnedFeesStable;
+    uint256 public override earnedFeesVolatile;
 
     mapping(address => LendingCore.DebtEntry) public debts;
 
     uint256 public override totalCollateralALM;
     uint256 public override totalOwedStable;
 
-    uint256[25] private __gap;
+    uint256[24] private __gap;
 
     /// @custom:oz-upgrades-unsafe-allow constructor
     constructor() {
         _disableInitializers();
     }
 
+    /// @notice Initialize the CDP vault with config, pool, and stable token references
     function initialize(address _config, bytes32 _poolId, address _stableToken, string calldata _name, string calldata _symbol) external initializer {
         __ERC4626_init(IERC20(_stableToken));
         __ERC20_init(_name, _symbol);
@@ -63,6 +68,7 @@ contract AzothCDP is Initializable, ERC4626Upgradeable, ReentrancyGuardUpgradeab
         engine = IAzothALM(p.engine);
     }
 
+    /// @notice Restrict upgrades to the treasury admin
     function _authorizeUpgrade(address) internal view override {
         if (msg.sender != config.treasury()) revert NotAdmin();
     }
@@ -92,6 +98,7 @@ contract AzothCDP is Initializable, ERC4626Upgradeable, ReentrancyGuardUpgradeab
 
     // ─── ERC4626 Overrides ─────────────────────────────────────────
 
+    /// @notice Return total assets backing the vault (available + borrowed + fees)
     function totalAssets() public view override(ERC4626Upgradeable, IAzothCDP) returns (uint256) {
         return LendingAccounting.computeTotalAssets(poolAvailable, poolBorrowed, earnedFeesStable);
     }
@@ -103,15 +110,26 @@ contract AzothCDP is Initializable, ERC4626Upgradeable, ReentrancyGuardUpgradeab
         poolAvailable += assets;
     }
 
-    /// @dev Track poolDeposits / poolAvailable on withdraw
+    /// @dev Track poolDeposits / poolAvailable on withdraw + distribute proportional volatile fees
     function _withdraw(address caller, address receiver, address owner, uint256 assets, uint256 shares) internal override {
-        if (poolAvailable < assets) revert InsufficientAvailable();
-        uint256 depositReduction = assets > poolDeposits ? poolDeposits : assets;
+        if (poolAvailable + earnedFeesStable < assets) revert InsufficientAvailable();
+        uint256 fromAvailable = assets > poolAvailable ? poolAvailable : assets;
+        uint256 fromFees = assets - fromAvailable;
         unchecked {
+            poolAvailable -= fromAvailable;
+            if (fromFees > 0) earnedFeesStable -= fromFees;
+            uint256 depositReduction = fromAvailable > poolDeposits ? poolDeposits : fromAvailable;
             poolDeposits -= depositReduction;
-            if (assets > depositReduction) earnedFeesStable -= (assets - depositReduction);
-            poolAvailable -= assets; // safe: checked poolAvailable >= assets above
         }
+
+        // Distribute proportional volatile fees
+        uint256 volShare = totalSupply() > 0 ? earnedFeesVolatile * shares / totalSupply() : 0;
+        if (volShare > 0) {
+            earnedFeesVolatile -= volShare;
+            IAzothConfig.PoolEntry memory p = config.getPool(poolId);
+            IERC20(p.volatile).safeTransfer(receiver, volShare);
+        }
+
         super._withdraw(caller, receiver, owner, assets, shares);
     }
 
@@ -123,8 +141,7 @@ contract AzothCDP is Initializable, ERC4626Upgradeable, ReentrancyGuardUpgradeab
     ///      For simplicity, we use an inline approach: pack into a transient struct.
     ///      Actually, since library functions need a storage ref, we use a dedicated slot.
 
-    bytes32 private constant CDP_STATE_SLOT = keccak256("azoth.cdp.state");
-
+    /// @notice Return a storage pointer to the CDPState struct at a fixed slot
     function _cdpState() private pure returns (LendingCore.CDPState storage cs) {
         bytes32 slot = CDP_STATE_SLOT;
         assembly {
@@ -132,6 +149,7 @@ contract AzothCDP is Initializable, ERC4626Upgradeable, ReentrancyGuardUpgradeab
         }
     }
 
+    /// @notice Copy contract state variables into the CDPState struct for library calls
     function _syncStateToLib() private {
         LendingCore.CDPState storage cs = _cdpState();
         cs.config = config;
@@ -147,6 +165,7 @@ contract AzothCDP is Initializable, ERC4626Upgradeable, ReentrancyGuardUpgradeab
         cs.totalOwedStable = totalOwedStable;
     }
 
+    /// @notice Write back CDPState struct values to contract state after library calls
     function _syncStateFromLib() private {
         LendingCore.CDPState storage cs = _cdpState();
         poolDeposits = cs.poolDeposits;
@@ -163,30 +182,35 @@ contract AzothCDP is Initializable, ERC4626Upgradeable, ReentrancyGuardUpgradeab
 
     // ─── Hub-only Interface ────────────────────────────────────────
 
+    /// @notice Borrow stablecoins against collateral, transferring them to the caller
     function openDebt(address user, uint256 stableAmount) external override onlyHubOrVault nonReentrant whenNotPaused {
         _syncStateToLib();
         LendingCore.openDebt(_cdpState(), debts, user, stableAmount);
         _syncStateFromLib();
     }
 
+    /// @notice Lock ALM tokens as collateral for a user's debt position
     function lockCollateral(address user, uint256 almAmount) external override onlyHubOrVault nonReentrant whenNotPaused {
         _syncStateToLib();
         LendingCore.lockCollateral(_cdpState(), debts, user, almAmount);
         _syncStateFromLib();
     }
 
+    /// @notice Repay a user's outstanding stable debt
     function settleDebt(address user, uint256 stableAmount) external override onlyHubOrVault nonReentrant whenNotPaused {
         _syncStateToLib();
         LendingCore.settleDebt(_cdpState(), debts, user, stableAmount);
         _syncStateFromLib();
     }
 
+    /// @notice Release ALM collateral back to the caller if the position remains healthy
     function unlockCollateral(address user, uint256 almAmount) external override onlyHubOrVault nonReentrant whenNotPaused {
         _syncStateToLib();
         LendingCore.unlockCollateral(_cdpState(), debts, user, almAmount);
         _syncStateFromLib();
     }
 
+    /// @notice Deposit token pair into ALM and add the minted ALM as collateral
     function boostCollateral(address user, uint256 amtA, uint256 amtB)
         external
         override
@@ -202,6 +226,7 @@ contract AzothCDP is Initializable, ERC4626Upgradeable, ReentrancyGuardUpgradeab
 
     // ─── Liquidation ───────────────────────────────────────────────
 
+    /// @notice Liquidate an undercollateralized position, seizing ALM collateral
     function seize(address user, uint256 repayAmount) external override onlyHubOrVault nonReentrant whenNotPaused returns (uint256 almTaken) {
         _syncStateToLib();
         almTaken = LendingCore.seize(_cdpState(), debts, user, repayAmount);
@@ -210,26 +235,24 @@ contract AzothCDP is Initializable, ERC4626Upgradeable, ReentrancyGuardUpgradeab
 
     // ─── Fee Collection ────────────────────────────────────────────
 
+    /// @notice Collect accrued CDP fees from the ALM engine
     function harvestFees() external override onlyKeeper nonReentrant {
         (uint256 feeA, uint256 feeB) = engine.drainCdpFees();
 
         earnedFeesStable += feeB;
-
-        // Send volatile fees to treasury — cannot be accounted in stable-only pool
-        if (feeA > 0) {
-            IAzothConfig.PoolEntry memory p = config.getPool(poolId);
-            IERC20(p.volatile).safeTransfer(config.treasury(), feeA);
-        }
+        earnedFeesVolatile += feeA;
 
         emit FeesHarvested(feeA, feeB, feeB);
     }
 
     // ─── Pause ─────────────────────────────────────────────────────
 
+    /// @notice Pause all borrowing and collateral operations (guardian only)
     function pause() external override onlyGuardian {
         _pause();
     }
 
+    /// @notice Resume operations after a pause (admin only)
     function unpause() external override onlyAdmin {
         _unpause();
     }

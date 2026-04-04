@@ -22,14 +22,14 @@ contract EventsTest is AzothTestBase {
 
     function test_event_ParamUpdated_protocolFeeShareBps() public {
         vm.expectEmit(true, true, false, true, address(config));
-        emit IAzothConfig.ParamUpdated("protocolFeeShareBps", 500, 1000);
+        emit IAzothConfig.ParamUpdated("protocolFeeShareBps", 0, 1000);
         vm.prank(deployer);
         config.setProtocolFeeShareBps(1000);
     }
 
     function test_event_ParamUpdated_liquidationThresholdBps() public {
         vm.expectEmit(true, true, false, true, address(config));
-        emit IAzothConfig.ParamUpdated("liquidationThresholdBps", 12000, 13000);
+        emit IAzothConfig.ParamUpdated("liquidationThresholdBps", 10300, 13000);
         vm.prank(deployer);
         config.setLiquidationThresholdBps(13000);
     }
@@ -71,7 +71,7 @@ contract EventsTest is AzothTestBase {
 
     function test_event_ParamUpdated_maxUtilizationBps() public {
         vm.expectEmit(true, true, false, true, address(config));
-        emit IAzothConfig.ParamUpdated("maxUtilizationBps", 9000, 9500);
+        emit IAzothConfig.ParamUpdated("maxUtilizationBps", 10000, 9500);
         vm.prank(deployer);
         config.setMaxUtilizationBps(9500);
     }

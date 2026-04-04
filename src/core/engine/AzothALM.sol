@@ -14,7 +14,6 @@ import { FullMath } from "@uniswap/v3-core/contracts/libraries/FullMath.sol";
 import { IAzothConfig } from "../../interfaces/IAzothConfig.sol";
 import { IAzothALM } from "../../interfaces/IAzothALM.sol";
 import { AzothALMLib } from "./libs/AzothALMLib.sol";
-import { console2 } from "forge-std/console2.sol";
 
 contract AzothALM is Initializable, ERC20Upgradeable, ReentrancyGuardUpgradeable, UUPSUpgradeable, PausableUpgradeable, IUniswapV3MintCallback, IAzothALM {
     using SafeERC20 for IERC20;
@@ -78,6 +77,7 @@ contract AzothALM is Initializable, ERC20Upgradeable, ReentrancyGuardUpgradeable
     // ─── Library State ──────────────────────────────────────────
     bytes32 private constant ALM_STATE_SLOT = keccak256("azoth.alm.state");
 
+    /// @notice Returns the storage pointer to the ALM library state struct
     function _almState() private pure returns (AzothALMLib.ALMState storage s) {
         bytes32 slot = ALM_STATE_SLOT;
         assembly {
@@ -85,6 +85,7 @@ contract AzothALM is Initializable, ERC20Upgradeable, ReentrancyGuardUpgradeable
         }
     }
 
+    /// @notice Copies contract storage into the library state struct before a library call
     function _syncToLib() private {
         AzothALMLib.ALMState storage s = _almState();
         s.config = config;
@@ -110,6 +111,7 @@ contract AzothALM is Initializable, ERC20Upgradeable, ReentrancyGuardUpgradeable
         s.supplyCap = supplyCap;
     }
 
+    /// @notice Copies mutable fields from the library state struct back to contract storage
     function _syncFromLib() private {
         AzothALMLib.ALMState storage s = _almState();
         wLower = s.wLower;
@@ -133,6 +135,7 @@ contract AzothALM is Initializable, ERC20Upgradeable, ReentrancyGuardUpgradeable
         _disableInitializers();
     }
 
+    /// @notice Initializes the ALM proxy with pool config, token pair, and ERC20 metadata
     function initialize(address _config, bytes32 _poolId, string calldata _name, string calldata _symbol) external initializer {
         __ERC20_init(_name, _symbol);
         __Pausable_init();
@@ -155,6 +158,7 @@ contract AzothALM is Initializable, ERC20Upgradeable, ReentrancyGuardUpgradeable
         seedLock = maxDec > 6 ? 10 ** (maxDec - 6) : 1;
     }
 
+    /// @notice Restricts UUPS upgrades to the treasury admin
     function _authorizeUpgrade(address) internal view override {
         if (msg.sender != config.treasury()) revert NotAdmin();
     }
@@ -183,6 +187,7 @@ contract AzothALM is Initializable, ERC20Upgradeable, ReentrancyGuardUpgradeable
 
     // ─── Liquidity Operations ───────────────────────────────────
 
+    /// @notice Drains all ranges, splits fees, and rebuilds ranges at current tick
     function _passiveRebalance(AzothALMLib.ALMState storage s) internal {
         if (s.wLower == s.wUpper && s.bLower == s.bUpper && s.lLower == s.lUpper) return;
 
@@ -193,6 +198,7 @@ contract AzothALM is Initializable, ERC20Upgradeable, ReentrancyGuardUpgradeable
         AzothALMLib.buildAndSetRanges(s, tick);
     }
 
+    /// @notice Deposits tokenA/tokenB, mints ALM shares proportional to pool value
     function addLiquidity(uint256 maxA, uint256 maxB, uint256 minA, uint256 minB, address recipient)
         external
         override
@@ -202,8 +208,6 @@ contract AzothALM is Initializable, ERC20Upgradeable, ReentrancyGuardUpgradeable
     {
         if (maxA == 0 && maxB == 0) revert ZeroAmounts();
         if (recipient == address(0)) revert ZeroRecipient();
-        console2.log("maxA: ", maxA);
-        console2.log("maxB: ", maxB);
 
         _syncToLib();
         AzothALMLib.ALMState storage s = _almState();
@@ -218,7 +222,12 @@ contract AzothALM is Initializable, ERC20Upgradeable, ReentrancyGuardUpgradeable
             if (usedA > 0) tokenA.safeTransferFrom(msg.sender, address(this), usedA);
             if (usedB > 0) tokenB.safeTransferFrom(msg.sender, address(this), usedB);
 
-            minted = usedA > usedB ? usedA : usedB;
+            // Price ALM token at $1: mint tokens = total USD value (18 decimals).
+            // Convert tokenA to tokenB units via pool price, add tokenB, scale to 18 dec.
+            (uint160 sqrtPriceX96,,,,,,) = uniPool.slot0();
+            uint256 valueInB = AzothALMLib.toValueB(usedA, sqrtPriceX96) + usedB;
+            // valueInB is in tokenB decimals (e.g. 6 for USDC). Scale to 18 dec.
+            minted = valueInB * (10 ** (18 - decimalsB));
             if (minted <= seedLock) revert InsufficientSeed();
 
             _mint(DEAD, seedLock);
@@ -242,11 +251,7 @@ contract AzothALM is Initializable, ERC20Upgradeable, ReentrancyGuardUpgradeable
                     usedB = requiredB;
                 } else {
                     usedB = maxB;
-                    usedA = FullMath.mulDiv(
-                        FullMath.mulDiv(maxB, 1 << 96, uint256(sqrtPriceX96)),
-                        1 << 96,
-                        uint256(sqrtPriceX96)
-                    );
+                    usedA = FullMath.mulDiv(FullMath.mulDiv(maxB, 1 << 96, uint256(sqrtPriceX96)), 1 << 96, uint256(sqrtPriceX96));
                 }
             }
 
@@ -256,15 +261,11 @@ contract AzothALM is Initializable, ERC20Upgradeable, ReentrancyGuardUpgradeable
 
             if (minted == 0) revert ZeroMint();
 
-            console2.log("usedA: ", usedA);
-            console2.log("usedB: ", usedB);
             if (usedA > 0) tokenA.safeTransferFrom(msg.sender, address(this), usedA);
             if (usedB > 0) tokenB.safeTransferFrom(msg.sender, address(this), usedB);
 
             _mint(recipient, minted);
         }
-
-        console2.log("minted: ",minted);
 
         if (s.wLower == 0 && s.wUpper == 0) {
             (, int24 tick,,,,,) = uniPool.slot0();
@@ -284,6 +285,7 @@ contract AzothALM is Initializable, ERC20Upgradeable, ReentrancyGuardUpgradeable
         emit LiquidityAdded(msg.sender, recipient, minted, usedA, usedB);
     }
 
+    /// @notice Burns ALM shares and returns proportional tokenA/tokenB to the recipient
     function removeLiquidity(uint256 burnAmount, uint256 minA, uint256 minB, address recipient)
         external
         override
@@ -307,6 +309,7 @@ contract AzothALM is Initializable, ERC20Upgradeable, ReentrancyGuardUpgradeable
         emit LiquidityRemoved(msg.sender, recipient, burnAmount, gotA, gotB);
     }
 
+    /// @notice Withdraws proportional liquidity from all ranges and computes token amounts owed
     function _computeRemoval(uint256 burnAmount) private returns (uint256 gotA, uint256 gotB) {
         _syncToLib();
         uint256 feeShareSum = uint256(config.cdpFeeShareBps()) + config.protocolFeeShareBps();
@@ -316,6 +319,7 @@ contract AzothALM is Initializable, ERC20Upgradeable, ReentrancyGuardUpgradeable
 
     // ─── Rebalance ──────────────────────────────────────────────
 
+    /// @notice Keeper-only: rebalances all ranges around the current tick
     function executeRebalance() external override nonReentrant onlyKeeper {
         _syncToLib();
         AzothALMLib.executeRebalance(_almState());
@@ -326,6 +330,7 @@ contract AzothALM is Initializable, ERC20Upgradeable, ReentrancyGuardUpgradeable
         emit RebalanceExecuted(tick, tokenA.balanceOf(address(this)), tokenB.balanceOf(address(this)), totalSupply(), false);
     }
 
+    /// @notice Keeper-only: swaps tokens via an external router then rebalances all ranges
     function executeSwapRebalance(AzothALMLib.SwapInstruction calldata instruction) external override nonReentrant onlyKeeper {
         _syncToLib();
         AzothALMLib.executeSwapRebalance(_almState(), instruction);
@@ -338,6 +343,7 @@ contract AzothALM is Initializable, ERC20Upgradeable, ReentrancyGuardUpgradeable
 
     // ─── Fee Collection ─────────────────────────────────────────
 
+    /// @notice Transfers accrued CDP fee share to the lending contract
     function drainCdpFees() external override onlyCDP returns (uint256 feeA, uint256 feeB) {
         feeA = cdpOwedA;
         feeB = cdpOwedB;
@@ -348,6 +354,7 @@ contract AzothALM is Initializable, ERC20Upgradeable, ReentrancyGuardUpgradeable
         emit CdpFeesDrained(feeA, feeB);
     }
 
+    /// @notice Transfers accrued protocol fee share to a destination address
     function drainTreasuryFees(address dest) external override onlyAdmin returns (uint256 feeA, uint256 feeB) {
         if (dest == address(0)) revert ZeroDest();
         feeA = treasuryOwedA;
@@ -361,6 +368,7 @@ contract AzothALM is Initializable, ERC20Upgradeable, ReentrancyGuardUpgradeable
 
     // ─── Emergency ──────────────────────────────────────────────
 
+    /// @notice Guardian-only: withdraws all liquidity from Uniswap and zeroes range boundaries
     function emergencyExitPool() external override onlyGuardian {
         _syncToLib();
         AzothALMLib.ALMState storage s = _almState();
@@ -381,6 +389,7 @@ contract AzothALM is Initializable, ERC20Upgradeable, ReentrancyGuardUpgradeable
 
     // ─── Uniswap Callback ───────────────────────────────────────
 
+    /// @notice Callback from Uniswap pool during mint; transfers owed tokens to the pool
     function uniswapV3MintCallback(uint256 owed0, uint256 owed1, bytes calldata) external override {
         if (msg.sender != address(uniPool)) revert NotPool();
         if (owed0 > 0) tokenA.safeTransfer(msg.sender, owed0);
@@ -389,6 +398,7 @@ contract AzothALM is Initializable, ERC20Upgradeable, ReentrancyGuardUpgradeable
 
     // ─── Read ───────────────────────────────────────────────────
 
+    /// @notice Reads raw storage slots for off-chain introspection
     function readSlots(bytes32[] calldata slots) external view override returns (bytes32[] memory results) {
         results = new bytes32[](slots.length);
         for (uint256 i; i < slots.length; ++i) {
@@ -401,6 +411,7 @@ contract AzothALM is Initializable, ERC20Upgradeable, ReentrancyGuardUpgradeable
         }
     }
 
+    /// @notice Returns total tokenA and tokenB held across all ranges plus idle balances
     function totalHoldings() external view returns (uint256 totalA, uint256 totalB) {
         (uint256 wA, uint256 wB) = AzothALMLib.rangeTokensView(uniPool, wLower, wUpper);
         (uint256 bA, uint256 bB) = AzothALMLib.rangeTokensView(uniPool, bLower, bUpper);
@@ -414,24 +425,23 @@ contract AzothALM is Initializable, ERC20Upgradeable, ReentrancyGuardUpgradeable
         totalB = wB + bB + lB + idleB;
     }
 
+    /// @notice Returns total holdings including the vault's share of uncollected fees
     function totalHoldingsWithFees() external view override returns (uint256 totalA, uint256 totalB) {
         (totalA, totalB) = this.totalHoldings();
 
-        (uint256 grossFeeA, uint256 grossFeeB) = AzothALMLib.grossPendingFees(
-            uniPool, address(this), wLower, wUpper, bLower, bUpper, lLower, lUpper
-        );
+        (uint256 grossFeeA, uint256 grossFeeB) = AzothALMLib.grossPendingFees(uniPool, address(this), wLower, wUpper, bLower, bUpper, lLower, lUpper);
 
-        (totalA, totalB) = AzothALMLib.applyVaultFeeShare(
-            totalA, totalB, grossFeeA, grossFeeB, config.cdpFeeShareBps(), config.protocolFeeShareBps()
-        );
+        (totalA, totalB) = AzothALMLib.applyVaultFeeShare(totalA, totalB, grossFeeA, grossFeeB, config.cdpFeeShareBps(), config.protocolFeeShareBps());
     }
 
     // ─── Pause ──────────────────────────────────────────────────
 
+    /// @notice Guardian-only: pauses deposits
     function pause() external onlyGuardian {
         _pause();
     }
 
+    /// @notice Admin-only: unpauses deposits
     function unpause() external onlyAdmin {
         _unpause();
     }

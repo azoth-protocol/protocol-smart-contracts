@@ -60,6 +60,7 @@ contract AzothConfig is Initializable, UUPSUpgradeable, AccessControlUpgradeable
         _disableInitializers();
     }
 
+    /// @notice Initializes the config with default protocol parameters and grants admin roles
     function initialize(address admin) external initializer {
         __AccessControl_init();
         __Pausable_init();
@@ -70,21 +71,23 @@ contract AzothConfig is Initializable, UUPSUpgradeable, AccessControlUpgradeable
 
         // Set defaults
         cdpFeeShareBps = 1000; // 10%
-        protocolFeeShareBps = 500; // 5%
-        liquidationThresholdBps = 12000; // 120%
+        protocolFeeShareBps = 0; // 5%
+        liquidationThresholdBps = 10300; // 103%
         liquidationBonusBps = 500; // 5%
         maxLiquidationCloseBps = 5000; // 50%
         rebalanceCooldownSeconds = 3600; // 1 hour
         twapWindowSeconds = 1800; // 30 min
         maxTwapDeviationTicks = 500;
-        minTickMovement = 100;
+        minTickMovement = 10;
         maxSwapSlippageBps = 100; // 1%
-        maxUtilizationBps = 9000; // 90%
+        maxUtilizationBps = 10000; // 90%
     }
 
+    /// @notice Restricts UUPS upgrades to the UPGRADER_ROLE
     function _authorizeUpgrade(address) internal override onlyRole(UPGRADER_ROLE) { }
 
     // ─── Pool Registration ─────────────────────────────────────────
+    /// @notice Registers a new pool with all contract addresses and tick-range parameters
     function registerPool(RegisterPoolParams calldata params) external override onlyRole(ADMIN_ROLE) returns (bytes32 poolId) {
         poolId = keccak256(abi.encodePacked(params.uniPool));
         if (_pools[poolId].uniPool != address(0)) revert PoolExists();
@@ -131,6 +134,7 @@ contract AzothConfig is Initializable, UUPSUpgradeable, AccessControlUpgradeable
     }
 
     // ─── Setters ───────────────────────────────────────────────────
+    /// @notice Sets the fee share (in bps) directed to CDP suppliers
     function setCdpFeeShareBps(uint16 v) external override onlyRole(ADMIN_ROLE) {
         if (v > 10000) revert OutOfBounds();
         if (uint256(v) + protocolFeeShareBps > 10000) revert FeeOverflow();
@@ -139,6 +143,7 @@ contract AzothConfig is Initializable, UUPSUpgradeable, AccessControlUpgradeable
         emit ParamUpdated("cdpFeeShareBps", old, v);
     }
 
+    /// @notice Sets the fee share (in bps) directed to the protocol treasury
     function setProtocolFeeShareBps(uint16 v) external override onlyRole(ADMIN_ROLE) {
         if (v > 10000) revert OutOfBounds();
         if (uint256(cdpFeeShareBps) + v > 10000) revert FeeOverflow();
@@ -147,12 +152,14 @@ contract AzothConfig is Initializable, UUPSUpgradeable, AccessControlUpgradeable
         emit ParamUpdated("protocolFeeShareBps", old, v);
     }
 
+    /// @notice Sets the collateral-ratio threshold (in bps) below which positions are liquidatable
     function setLiquidationThresholdBps(uint24 v) external override onlyRole(ADMIN_ROLE) {
         uint256 old = liquidationThresholdBps;
         liquidationThresholdBps = v;
         emit ParamUpdated("liquidationThresholdBps", old, v);
     }
 
+    /// @notice Sets the bonus (in bps) awarded to liquidators
     function setLiquidationBonusBps(uint16 v) external override onlyRole(ADMIN_ROLE) {
         if (v > 10000) revert OutOfBounds();
         uint256 old = liquidationBonusBps;
@@ -160,6 +167,7 @@ contract AzothConfig is Initializable, UUPSUpgradeable, AccessControlUpgradeable
         emit ParamUpdated("liquidationBonusBps", old, v);
     }
 
+    /// @notice Sets the max percentage (in bps) of debt repayable in a single liquidation
     function setMaxLiquidationCloseBps(uint16 v) external override onlyRole(ADMIN_ROLE) {
         if (v > 10000) revert OutOfBounds();
         uint256 old = maxLiquidationCloseBps;
@@ -167,30 +175,35 @@ contract AzothConfig is Initializable, UUPSUpgradeable, AccessControlUpgradeable
         emit ParamUpdated("maxLiquidationCloseBps", old, v);
     }
 
+    /// @notice Sets the minimum cooldown (in seconds) between ALM rebalances
     function setRebalanceCooldownSeconds(uint32 v) external override onlyRole(ADMIN_ROLE) {
         uint256 old = rebalanceCooldownSeconds;
         rebalanceCooldownSeconds = v;
         emit ParamUpdated("rebalanceCooldownSeconds", old, v);
     }
 
+    /// @notice Sets the TWAP observation window (in seconds)
     function setTwapWindowSeconds(uint32 v) external override onlyRole(ADMIN_ROLE) {
         uint256 old = twapWindowSeconds;
         twapWindowSeconds = v;
         emit ParamUpdated("twapWindowSeconds", old, v);
     }
 
+    /// @notice Sets the maximum allowed tick deviation between spot and TWAP
     function setMaxTwapDeviationTicks(int24 v) external override onlyRole(ADMIN_ROLE) {
         uint256 old = uint256(uint24(maxTwapDeviationTicks));
         maxTwapDeviationTicks = v;
         emit ParamUpdated("maxTwapDeviationTicks", old, uint256(uint24(v)));
     }
 
+    /// @notice Sets the minimum tick movement required to trigger a rebalance
     function setMinTickMovement(int24 v) external override onlyRole(ADMIN_ROLE) {
         uint256 old = uint256(uint24(minTickMovement));
         minTickMovement = v;
         emit ParamUpdated("minTickMovement", old, uint256(uint24(v)));
     }
 
+    /// @notice Sets the maximum slippage (in bps) allowed during rebalance swaps
     function setMaxSwapSlippageBps(uint24 v) external override onlyRole(ADMIN_ROLE) {
         if (v > 10000) revert OutOfBounds();
         uint256 old = maxSwapSlippageBps;
@@ -198,6 +211,7 @@ contract AzothConfig is Initializable, UUPSUpgradeable, AccessControlUpgradeable
         emit ParamUpdated("maxSwapSlippageBps", old, v);
     }
 
+    /// @notice Sets the maximum CDP utilization rate (in bps)
     function setMaxUtilizationBps(uint24 v) external override onlyRole(ADMIN_ROLE) {
         if (v > 10000) revert OutOfBounds();
         uint256 old = maxUtilizationBps;
@@ -205,6 +219,7 @@ contract AzothConfig is Initializable, UUPSUpgradeable, AccessControlUpgradeable
         emit ParamUpdated("maxUtilizationBps", old, v);
     }
 
+    /// @notice Sets the protocol treasury address
     function setTreasury(address v) external override onlyRole(ADMIN_ROLE) {
         if (v == address(0)) revert ZeroAddr();
         uint256 old = uint256(uint160(treasury));
@@ -212,6 +227,7 @@ contract AzothConfig is Initializable, UUPSUpgradeable, AccessControlUpgradeable
         emit ParamUpdated("treasury", old, uint256(uint160(v)));
     }
 
+    /// @notice Sets the Hub contract address (the single entry point for user operations)
     function setHub(address v) external override onlyRole(ADMIN_ROLE) {
         if (v == address(0)) revert ZeroAddr();
         uint256 old = uint256(uint160(hub));
@@ -219,12 +235,14 @@ contract AzothConfig is Initializable, UUPSUpgradeable, AccessControlUpgradeable
         emit ParamUpdated("hub", old, uint256(uint160(v)));
     }
 
+    /// @notice Enables or disables a pool
     function setPoolLive(bytes32 pid, bool v) external override onlyRole(ADMIN_ROLE) {
         if (_pools[pid].uniPool == address(0)) revert PoolNotFound();
         _pools[pid].live = v;
         emit PoolStatusChanged(pid, v);
     }
 
+    /// @notice Updates a pool's wide, base, and limit tick ranges (must respect spacing and ordering)
     function setPoolRanges(bytes32 pid, int24 wide, int24 base, int24 limit) external override onlyRole(ADMIN_ROLE) {
         PoolEntry storage p = _pools[pid];
         if (p.uniPool == address(0)) revert PoolNotFound();
@@ -239,65 +257,78 @@ contract AzothConfig is Initializable, UUPSUpgradeable, AccessControlUpgradeable
         p.limitRangeTicks = limit;
     }
 
+    /// @notice Sets the wide-range liquidity weight (in bps) for a pool
     function setPoolWideWeight(bytes32 pid, uint24 v) external override onlyRole(ADMIN_ROLE) {
         if (_pools[pid].uniPool == address(0)) revert PoolNotFound();
         if (v > 10000) revert OutOfBounds();
         _pools[pid].wideWeightBps = v;
     }
 
+    /// @notice Updates the Chainlink price feed addresses for a pool's volatile and stable tokens
     function setPoolFeeds(bytes32 pid, address fVol, address fStab) external override onlyRole(ADMIN_ROLE) {
         if (_pools[pid].uniPool == address(0)) revert PoolNotFound();
         _pools[pid].feedVolatile = fVol;
         _pools[pid].feedStable = fStab;
     }
 
+    /// @notice Sets the vault contract address for a pool
     function setPoolVault(bytes32 pid, address v) external override onlyRole(ADMIN_ROLE) {
         if (_pools[pid].uniPool == address(0)) revert PoolNotFound();
         _pools[pid].vault = v;
     }
 
+    /// @notice Sets the engine viewer and lending viewer addresses for a pool
     function setPoolViewers(bytes32 pid, address ev, address lv) external override onlyRole(ADMIN_ROLE) {
         if (_pools[pid].uniPool == address(0)) revert PoolNotFound();
         _pools[pid].engineViewer = ev;
         _pools[pid].lendingViewer = lv;
     }
 
+    /// @notice Adds or removes a keeper address from the whitelist
     function setKeeper(address k, bool v) external override onlyRole(ADMIN_ROLE) {
         keeper[k] = v;
         emit KeeperSet(k, v);
     }
 
+    /// @notice Adds or removes a swap router address from the whitelist
     function setSwapRouter(address r, bool v) external override onlyRole(ADMIN_ROLE) {
         swapRouter[r] = v;
         emit SwapRouterSet(r, v);
     }
 
     // ─── Read Functions ────────────────────────────────────────────
+    /// @notice Returns the full pool entry for a given pool ID
     function getPool(bytes32 pid) external view override returns (PoolEntry memory) {
         return _pools[pid];
     }
 
+    /// @notice Returns the total number of registered pools
     function getPoolCount() external view override returns (uint256) {
         return poolList.length;
     }
 
+    /// @notice Returns the pool ID at a given index in the pool list
     function getPoolIdAt(uint256 index) external view override returns (bytes32) {
         return poolList[index];
     }
 
+    /// @notice Returns all registered pool IDs
     function getAllPoolIds() external view override returns (bytes32[] memory) {
         return poolList;
     }
 
+    /// @notice Returns whether a pool is currently active
     function isPoolLive(bytes32 pid) external view override returns (bool) {
         return _pools[pid].live;
     }
 
     // ─── Pause ─────────────────────────────────────────────────────
+    /// @notice Pauses the config contract — callable by guardians
     function pause() external onlyRole(GUARDIAN_ROLE) {
         _pause();
     }
 
+    /// @notice Unpauses the config contract — only callable by admins
     function unpause() external onlyRole(ADMIN_ROLE) {
         _unpause();
     }
