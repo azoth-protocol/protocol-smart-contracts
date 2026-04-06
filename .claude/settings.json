@@ -1,0 +1,9 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(grep -r 'historical block' /Users/siddharthpatel/Desktop/Work/Azoth/protocol-smart-contracts/simulation/node_modules/hardhat --include=*.ts --include=*.js)",
+      "Bash(grep -r 'execution on historical' /Users/siddharthpatel/Desktop/Work/Azoth/protocol-smart-contracts/simulation/node_modules/hardhat --include=*.ts --include=*.js)",
+      "Read(//Users/siddharthpatel/Desktop/Work/Azoth/protocol-smart-contracts/**)"
+    ]
+  }
+}

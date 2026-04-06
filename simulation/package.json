@@ -1,0 +1,25 @@
+{
+  "name": "simulation",
+  "version": "1.0.0",
+  "type": "module",
+  "scripts": {
+    "event-catcher": "tsx scripts/event-catcher.ts",
+    "replay": "npx hardhat run scripts/replay.ts",
+    "verify": "npx hardhat run scripts/verify.ts"
+  },
+  "devDependencies": {
+    "@nomicfoundation/hardhat-ethers": "^4.0.7",
+    "@nomicfoundation/hardhat-ignition": "^3.1.1",
+    "@nomicfoundation/hardhat-toolbox-mocha-ethers": "^3.0.3",
+    "@types/chai": "^5.2.3",
+    "@types/chai-as-promised": "^8.0.2",
+    "@types/mocha": "^10.0.10",
+    "@types/node": "^22.19.17",
+    "chai": "^6.2.2",
+    "ethers": "^6.16.0",
+    "forge-std": "github:foundry-rs/forge-std#v1.9.4",
+    "hardhat": "^3.3.0",
+    "mocha": "^11.7.5",
+    "typescript": "~5.8.0"
+  }
+}
